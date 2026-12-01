@@ -315,8 +315,12 @@ fn missing_replays_and_mismatches_are_cached_separately_across_restarts() {
             );
             let choice = candidates(std::slice::from_ref(&s)).remove(0);
             assert!(cached_mismatch(&c, &choice).unwrap());
-            let mut changed = choice.clone();
-            changed.score.combo += 1;
+            let mut changed_score = s.clone();
+            changed_score.combo += 1;
+            let changed = Candidate {
+                key: choice.key.clone(),
+                score: &changed_score,
+            };
             assert!(!cached_mismatch(&c, &changed).unwrap());
             c.execute("UPDATE online_replay_mismatches SET checked=0", [])
                 .unwrap();

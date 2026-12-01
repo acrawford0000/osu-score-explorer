@@ -234,6 +234,12 @@
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
+      // Progress calls drain backend updates. Wait until the initial library
+      // exists so those updates cannot be consumed and overwritten at startup.
+      if (!library || sample) {
+        if (active) timer = setTimeout(poll, 700);
+        return;
+      }
       try {
         const [status, calculations] = await Promise.all([downloadStatus(), calculationStatus()]);
         if (!active) return;

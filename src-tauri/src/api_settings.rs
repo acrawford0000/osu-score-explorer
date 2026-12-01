@@ -35,8 +35,8 @@ fn crypt(bytes: &[u8], protect: bool) -> Result<Vec<u8>, String> {
         pbData: bytes.as_ptr() as *mut u8,
     };
     let mut output = CRYPT_INTEGER_BLOB::default();
-    // DPAPI consumes the input synchronously. Output is a Windows allocation;
-    // copy it before freeing it through LocalFree. No machine-wide flag is used.
+    // SAFETY: input points to bytes alive throughout this synchronous call; output
+    // is writable, and all optional pointers are null. No machine-wide flag is used.
     let ok = unsafe {
         if protect {
             CryptProtectData(
@@ -66,8 +66,12 @@ fn crypt(bytes: &[u8], protect: bool) -> Result<Vec<u8>, String> {
     let result = if output.cbData == 0 {
         Vec::new()
     } else {
+        // SAFETY: successful DPAPI returns cbData initialized bytes in pbData,
+        // retained until LocalFree below; u8 needs no additional alignment.
         unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() }
     };
+    // SAFETY: DPAPI allocates output with LocalAlloc; this is its only free,
+    // after copying the bytes. LocalFree also permits a null pointer.
     unsafe {
         LocalFree(output.pbData.cast());
     }

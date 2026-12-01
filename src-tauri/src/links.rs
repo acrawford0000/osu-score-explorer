@@ -4,7 +4,8 @@ fn open_browser(address: &str) -> Result<(), String> {
     use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
     let url: Vec<u16> = address.encode_utf16().chain(Some(0)).collect();
     let operation: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
-    // Both strings are NUL-terminated and alive for this synchronous call.
+    // SAFETY: both UTF-16 strings are NUL-terminated and alive throughout this
+    // synchronous call. Optional window, parameter and directory pointers are null.
     let result = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),

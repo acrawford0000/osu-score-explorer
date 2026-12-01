@@ -8,7 +8,7 @@ use rusqlite::{Connection, params};
 use serde::de::DeserializeSeed;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -152,7 +152,12 @@ fn cache_input(
     };
     c.execute(
         "INSERT OR REPLACE INTO calculator_results VALUES(?1,?2,?3,?4)",
-        params![s.id, ENGINE, key, serde_json::to_string(&cached).unwrap()],
+        params![
+            s.id,
+            ENGINE,
+            key,
+            serde_json::to_string(&cached).map_err(|e| e.to_string())?
+        ],
     )
     .map_err(|e| e.to_string())?;
     Ok(cached)
@@ -168,23 +173,32 @@ pub struct Status {
     pub message: String,
     pub updates: Vec<Score>,
 }
+// Keep queued payloads separate from the small IPC status snapshot.
+#[derive(Default)]
+struct Progress {
+    status: Status,
+    updates: VecDeque<Score>,
+}
 #[derive(Default)]
 pub struct Controller {
     running: AtomicBool,
     cancel: AtomicBool,
-    state: Mutex<Status>,
+    state: Mutex<Progress>,
 }
 impl Controller {
     pub fn status(&self) -> Status {
         let mut state = self.state.lock().unwrap();
-        state.running = self.running.load(Ordering::Acquire);
-        let mut updates = std::mem::take(&mut state.updates);
-        let remaining = updates.split_off(updates.len().min(1000));
-        let mut result = state.clone();
-        result.updates = updates;
-        state.updates = remaining;
+        let count = state.updates.len().min(1000);
+        let mut result = state.status.clone();
+        result.running = self.running.load(Ordering::Acquire);
+        result.updates = state.updates.drain(..count).collect();
+        if state.updates.is_empty() {
+            // Release a potentially large initial-import allocation once idle.
+            state.updates = VecDeque::new();
+        }
         result
     }
+
     pub fn stop(&self) {
         self.cancel.store(true, Ordering::Release);
     }
@@ -202,7 +216,7 @@ impl Controller {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctl.run(&path)))
                 .unwrap_or_else(|_| Err("Calculator worker stopped; retry calculation".into()));
             if let Err(e) = result {
-                ctl.state.lock().unwrap().message = e;
+                ctl.state.lock().unwrap().status.message = e;
             }
             ctl.running.store(false, Ordering::Release);
         });
@@ -253,11 +267,11 @@ impl Controller {
         }
         {
             let mut state = self.state.lock().unwrap();
-            state.total = groups.values().map(Vec::len).sum();
-            state.processed = 0;
-            state.calculated = 0;
-            state.unavailable = 0;
-            state.message = "Calculating with lazer 2026 rules in the background…".into();
+            state.status.total = groups.values().map(Vec::len).sum();
+            state.status.processed = 0;
+            state.status.calculated = 0;
+            state.status.unavailable = 0;
+            state.status.message = "Calculating with lazer 2026 rules in the background…".into();
         }
         for (hash, mut scores) in groups {
             if self.cancel.load(Ordering::Acquire) {
@@ -287,20 +301,20 @@ impl Controller {
                 }
                 tx.commit().map_err(|e| e.to_string())?;
                 let mut state = self.state.lock().unwrap();
-                state.processed += scores.len();
-                state.calculated += scores.iter().filter(|s| s.pp.is_some()).count();
-                state.unavailable += scores.iter().filter(|s| s.pp.is_none()).count();
+                state.status.processed += scores.len();
+                state.status.calculated += scores.iter().filter(|s| s.pp.is_some()).count();
+                state.status.unavailable += scores.iter().filter(|s| s.pp.is_none()).count();
                 state.updates.extend(scores);
                 continue;
             }
             let mut state = self.state.lock().unwrap();
-            state.processed += scores.len();
-            state.unavailable += scores.len();
+            state.status.processed += scores.len();
+            state.status.unavailable += scores.len();
         }
         let mut state = self.state.lock().unwrap();
-        state.message = format!(
+        state.status.message = format!(
             "Lazer calculations finished · {} updated · {} need maps or supported score data",
-            state.calculated, state.unavailable
+            state.status.calculated, state.status.unavailable
         );
         Ok(())
     }
@@ -341,12 +355,8 @@ impl Map {
             3 => rosu_mods::GameMode::Mania,
             _ => return Err("Unsupported ruleset".into()),
         };
-        let json = if s.mods_json.is_empty() {
-            None
-        } else {
-            Some(s.mods_json.clone())
-        };
-        let mods = if let Some(json) = &json {
+        let json = (!s.mods_json.is_empty()).then_some(s.mods_json.as_str());
+        let mods = if let Some(json) = json {
             rosu_mods::serde::GameModsSeed::Mode {
                 mode,
                 deny_unknown_fields: true,
@@ -363,7 +373,7 @@ impl Map {
             "{}:{}:{}",
             s.mode,
             s.gameplay_lazer,
-            serde_json::to_string(&mods).unwrap()
+            serde_json::to_string(&mods).map_err(|e| e.to_string())?
         );
         if !self.diffs.contains_key(&key) {
             let d = lazer_pp::Difficulty::new()

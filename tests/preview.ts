@@ -31,6 +31,8 @@ const events: string[] = [];
 const onlineFixture = new URLSearchParams(location.search).get('replays') === 'online';
 const exportedReplays = new Set<string>();
 let calculator = 'lazer';
+let calculationOffset = 0;
+const queuedCalculations = new URLSearchParams(location.search).get('calculations') === 'queued';
 const holdDownloads = new URLSearchParams(location.search).get('downloads') === 'active';
 let downloadStep = holdDownloads ? 0 : -1;
 let downloadPaused = false;
@@ -117,16 +119,25 @@ Object.assign(window, {
           retryAfter: null,
         };
       }
-      if (command === 'calculation_status')
+      if (command === 'calculation_status') {
+        const updates = queuedCalculations
+          ? scores
+              .slice(calculationOffset, Math.min(calculationOffset + 1000, 3001))
+              .map((s) => ({ ...s, pp: 777, stars: 7.77, fcPp: 888 }))
+          : [];
+        calculationOffset += updates.length;
         return {
-          running: false,
-          processed: 0,
-          total: 0,
-          calculated: 0,
+          running: queuedCalculations && calculationOffset < 3001,
+          processed: calculationOffset,
+          total: queuedCalculations ? 3001 : 0,
+          calculated: calculationOffset,
           unavailable: 0,
-          message: '',
-          updates: [],
+          message: queuedCalculations
+            ? `Synthetic calculations delivered ${calculationOffset}/3001`
+            : '',
+          updates,
         };
+      }
       if (command === 'start_calculations') return;
       if (command === 'refresh_player_identity')
         return {

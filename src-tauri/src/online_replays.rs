@@ -71,11 +71,11 @@ fn now() -> u64 {
         .as_secs()
 }
 #[derive(Clone)]
-struct Candidate {
+struct Candidate<'a> {
     key: String,
-    score: Score,
+    score: &'a Score,
 }
-fn candidates(rows: &[Score]) -> Vec<Candidate> {
+fn candidates(rows: &[Score]) -> Vec<Candidate<'_>> {
     let modes = ["osu", "taiko", "fruits", "mania"];
     let mut result = Vec::new();
     for s in rows {
@@ -83,7 +83,7 @@ fn candidates(rows: &[Score]) -> Vec<Candidate> {
         if let Some(id) = s.solo_online_id.as_ref().filter(valid) {
             result.push(Candidate {
                 key: format!("scores/{id}"),
-                score: s.clone(),
+                score: s,
             });
         }
         if let Some(id) = s.legacy_online_id.as_ref().filter(valid)
@@ -91,7 +91,7 @@ fn candidates(rows: &[Score]) -> Vec<Candidate> {
         {
             result.push(Candidate {
                 key: format!("scores/{mode}/{id}"),
-                score: s.clone(),
+                score: s,
             });
         }
     }
@@ -111,7 +111,7 @@ fn fingerprint(s: &Score) -> String {
         )
     )
 }
-fn cached(c: &Connection, v: &Candidate) -> Option<bool> {
+fn cached(c: &Connection, v: &Candidate<'_>) -> Option<bool> {
     let row: (String, bool, i64) = c
         .query_row(
             "SELECT input,available,checked FROM online_replay_checks WHERE key=?1",
@@ -120,35 +120,35 @@ fn cached(c: &Connection, v: &Candidate) -> Option<bool> {
         )
         .optional()
         .ok()??;
-    (row.0 == fingerprint(&v.score)
+    (row.0 == fingerprint(v.score)
         && now().saturating_sub(row.2.max(0) as u64) < if row.1 { 86400 } else { 6 * 3600 })
     .then_some(row.1)
 }
 fn remember(c: &Connection, v: &Candidate, available: bool) -> Result<(), String> {
     c.execute(
         "INSERT OR REPLACE INTO online_replay_checks VALUES(?1,?2,?3,?4)",
-        params![v.key, fingerprint(&v.score), available, now() as i64],
+        params![v.key, fingerprint(v.score), available, now() as i64],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
 }
 // Keep a verification failure distinct from "no replay". The same online ID
 // may be attached to another imported record; only this exact input is skipped.
-fn cached_mismatch(c: &Connection, v: &Candidate) -> Result<bool, String> {
+fn cached_mismatch(c: &Connection, v: &Candidate<'_>) -> Result<bool, String> {
     let checked: Option<i64> = c
         .query_row(
             "SELECT checked FROM online_replay_mismatches WHERE key=?1 AND input=?2",
-            params![v.key, fingerprint(&v.score)],
+            params![v.key, fingerprint(v.score)],
             |r| r.get(0),
         )
         .optional()
         .map_err(|e| e.to_string())?;
     Ok(checked.is_some_and(|t| now().saturating_sub(t.max(0) as u64) < 86400))
 }
-fn remember_mismatch(c: &Connection, v: &Candidate) -> Result<(), String> {
+fn remember_mismatch(c: &Connection, v: &Candidate<'_>) -> Result<(), String> {
     c.execute(
         "INSERT OR REPLACE INTO online_replay_mismatches VALUES(?1,?2,?3)",
-        params![v.key, fingerprint(&v.score), now() as i64],
+        params![v.key, fingerprint(v.score), now() as i64],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -447,8 +447,8 @@ impl Service {
         Err("The online replay is no longer available".into())
     }
 }
-fn metadata_matches(value: &serde_json::Value, candidate: &Candidate) -> bool {
-    let s = &candidate.score;
+fn metadata_matches(value: &serde_json::Value, candidate: &Candidate<'_>) -> bool {
+    let s = candidate.score;
     let id = if candidate.key.matches('/').count() == 1 {
         value["id"].as_u64()
     } else {
