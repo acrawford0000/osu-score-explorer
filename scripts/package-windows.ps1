@@ -46,6 +46,8 @@ $manifest = [ordered]@{
     }
 }
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$dir/latest.json" -Encoding utf8NoBOM
+& node "$PSScriptRoot/verify-update.cjs" $dir
+if ($LASTEXITCODE) { throw 'Update signature or release feed is invalid.' }
 $stage = Join-Path $dir 'Score Explorer'
 New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item -LiteralPath $binary -Destination "$stage/Score Explorer.exe"

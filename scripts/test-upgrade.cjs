@@ -30,32 +30,56 @@ async function until(check, message, timeout = 20000) {
 async function connect(port, dependencies, version, action) {
   const { chromium } = require(path.join(dependencies, 'node_modules', 'playwright-core'));
   const endpoint = 'http://127.0.0.1:' + port;
-  const websocket = await until(async () => {
-    const response = await fetch(endpoint + '/json/version', { signal: AbortSignal.timeout(1000) });
-    return (await response.json()).webSocketDebuggerUrl;
-  }, 'WebView2 did not start its CDP endpoint.', 22000);
+  const websocket = await until(
+    async () => {
+      const response = await fetch(endpoint + '/json/version', {
+        signal: AbortSignal.timeout(1000),
+      });
+      return (await response.json()).webSocketDebuggerUrl;
+    },
+    'WebView2 did not start its CDP endpoint.',
+    22000,
+  );
   const browser = await chromium.connectOverCDP(websocket, { timeout: 15000 });
-  const page = await until(() => browser.contexts().flatMap(context => context.pages())
-    .find(candidate => /^(?:https?:\/\/tauri\.localhost|tauri:\/\/localhost)(?:\/|$)/.test(candidate.url())),
-  'The Tauri app was missing from the WebView2 targets.');
+  const page = await until(
+    () =>
+      browser
+        .contexts()
+        .flatMap((context) => context.pages())
+        .find((candidate) =>
+          /^(?:https?:\/\/tauri\.localhost|tauri:\/\/localhost)(?:\/|$)/.test(candidate.url()),
+        ),
+    'The Tauri app was missing from the WebView2 targets.',
+  );
   page.setDefaultTimeout(15000);
   await page.getByRole('button', { name: 'Toggle light or dark theme' }).waitFor();
   assert.equal(await native(page, 'plugin:app|version'), version, 'Running app version');
   if (['ready', 'seed', 'preserved', 'remembered'].includes(action)) {
-    assert.equal(await page.locator('.sidebar-footer b').textContent(), version, 'Displayed app version');
+    assert.equal(
+      await page.locator('.sidebar-footer b').textContent(),
+      version,
+      'Displayed app version',
+    );
   }
   return page;
 }
 
 function native(page, command, args = {}) {
-  return page.evaluate(({ command, args }) => window.__TAURI_INTERNALS__.invoke(command, args), { command, args });
+  return page.evaluate(({ command, args }) => window.__TAURI_INTERNALS__.invoke(command, args), {
+    command,
+    args,
+  });
 }
 
 async function verifyLibrary(page, gameSource) {
   const library = await native(page, 'load_library');
   assert.equal(library.calculator, 'lazer', 'Selected PP calculator');
   assert.equal(library.importedAt, '2025-01-07T13:47:00Z', 'Last import timestamp');
-  assert.deepEqual(library.gameSources, [{ kind: 'stable', root: gameSource, songs: null }], 'Import configuration');
+  assert.deepEqual(
+    library.gameSources,
+    [{ kind: 'stable', root: gameSource, songs: null }],
+    'Import configuration',
+  );
   assert.equal(library.scores.length, 1, 'Number of stored scores');
   const [score] = library.scores;
   assert.equal(score.id, fixture.scoreId, 'Score identity');
@@ -64,7 +88,11 @@ async function verifyLibrary(page, gameSource) {
   assert.equal(score.status, 'Ready', 'Cached calculation status');
   assert.equal(score.pp, 142.25, 'Cached lazer PP');
   assert.equal(score.playerId, fixture.account.id, 'Score account link');
-  assert.deepEqual(await native(page, 'list_player_account_links'), [fixture.account], 'Manual account links');
+  assert.deepEqual(
+    await native(page, 'list_player_account_links'),
+    [fixture.account],
+    'Manual account links',
+  );
   await page.getByRole('heading', { name: fixture.song, exact: true }).waitFor();
 }
 
@@ -77,7 +105,11 @@ async function verifyPreferences(page) {
   assert.equal(await option.count(), 1, 'Restored saved search');
   await searchBox.fill('missing song');
   await saved.selectOption({ label: fixture.savedSearch });
-  assert.equal(await searchBox.inputValue(), fixture.search, 'Restored saved search can be applied');
+  assert.equal(
+    await searchBox.inputValue(),
+    fixture.search,
+    'Restored saved search can be applied',
+  );
 }
 
 async function seed(page, gameSource) {
@@ -104,16 +136,26 @@ async function queue(page) {
 async function restart(page) {
   await page.getByText('Verified and ready to install', { exact: true }).waitFor();
   const button = page.getByRole('button', { name: 'Restart and update', exact: true });
-  await button.click().catch(error => {
-    if (!page.isClosed() && !/Target page, context or browser has been closed/.test(error.message)) throw error;
+  await button.click().catch((error) => {
+    if (!page.isClosed() && !/Target page, context or browser has been closed/.test(error.message))
+      throw error;
   });
 }
 
 async function verifyRejection(page) {
   await page.getByRole('button', { name: 'Library & settings', exact: true }).click();
-  await page.getByRole('alert').filter({ hasText: /update could not be verified/i }).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Restart and update', exact: true }).count(), 0);
-  assert.equal(await page.getByRole('button', { name: 'Update when I close', exact: true }).count(), 0);
+  await page
+    .getByRole('alert')
+    .filter({ hasText: /update could not be verified/i })
+    .waitFor();
+  assert.equal(
+    await page.getByRole('button', { name: 'Restart and update', exact: true }).count(),
+    0,
+  );
+  assert.equal(
+    await page.getByRole('button', { name: 'Update when I close', exact: true }).count(),
+    0,
+  );
 }
 
 async function verifyRemembered(page) {
@@ -149,11 +191,15 @@ async function verifyPackagedReader(runtime, temp) {
     ],
   });
   realm.close();
-  const reader = spawnSync(process.execPath, [path.join(runtime, 'import-lazer.cjs'), snapshot, root, output], {
-    encoding: 'utf8',
-    timeout: 20000,
-    windowsHide: true,
-  });
+  const reader = spawnSync(
+    process.execPath,
+    [path.join(runtime, 'import-lazer.cjs'), snapshot, root, output],
+    {
+      encoding: 'utf8',
+      timeout: 20000,
+      windowsHide: true,
+    },
+  );
   if (reader.error) throw reader.error;
   assert.equal(reader.status, 0, reader.stderr);
   const exported = JSON.parse(fs.readFileSync(output, 'utf8'));
@@ -174,7 +220,17 @@ async function main() {
   } else if (action !== 'ready') {
     await verifyLibrary(page, gameSource);
     await verifyPreferences(page);
-    if (action === 'queue') await queue(page);
+    if (action === 'live') {
+      await page.getByRole('button', { name: 'Library & settings', exact: true }).click();
+      await page.getByRole('button', { name: 'Check for updates', exact: true }).click();
+      const button = page.getByRole('button', { name: 'Download update', exact: true });
+      await button.waitFor({ timeout: 35000 });
+      await button.click();
+      await page
+        .getByText('Verified and ready to install', { exact: true })
+        .waitFor({ timeout: 120000 });
+    }
+    if (action === 'queue' || action === 'live') await queue(page);
     if (action === 'restart') await restart(page);
     if (action === 'reject') await verifyRejection(page);
     if (action === 'remembered') await verifyRemembered(page);
@@ -183,7 +239,10 @@ async function main() {
 }
 
 // Disconnect the test client without closing the native app window or its browser.
-main().then(() => process.exit(0), error => {
-  console.error(error);
-  process.exit(1);
-});
+main().then(
+  () => process.exit(0),
+  (error) => {
+    console.error(error);
+    process.exit(1);
+  },
+);

@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ${{ fromJSON(github.event_name == 'push' && '["Direct","OnClose","Restart","Reject"]' || '["Direct"]') }}
+        mode: ${{ fromJSON(github.ref_name == 'verify-upgrade/live' && '["Live"]' || github.event_name == 'push' && '["Direct","OnClose","Restart","Reject"]' || '["Direct"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,6 +31,19 @@ jobs:
           if ('${{ matrix.mode }}' -ne 'Direct') { $files += @('-p', 'bootstrap.exe') }
           gh release download v0.11.0 @files -D $dir
           if ($LASTEXITCODE) { throw 'Missing staged upgrade files' }
+      - name: Wait for stable publication before checking the live feed
+        if: matrix.mode == 'Live'
+        shell: pwsh
+        run: |
+          $deadline = [DateTime]::UtcNow.AddMinutes(8)
+          do {
+            try {
+              $feed = Invoke-RestMethod 'https://github.com/acrawford0000/osu-score-explorer/releases/latest/download/latest.json' -TimeoutSec 15
+              if ($feed.version -eq '0.11.0') { exit 0 }
+            } catch { Write-Host 'Waiting for the public release manifest.' }
+            Start-Sleep -Seconds 10
+          } while ([DateTime]::UtcNow -lt $deadline)
+          throw 'The release did not become available during the test window.'
       - name: Exercise the Windows app and check installation and data
         shell: pwsh
         run: ./scripts/test-upgrade.ps1 -Mode ${{ matrix.mode }}

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('Direct', 'OnClose', 'Restart', 'Reject')]
+    [ValidateSet('Direct', 'OnClose', 'Restart', 'Reject', 'Live')]
     [string] $Mode = 'OnClose',
     [string] $BootstrapVersion = '0.10.1'
 )
@@ -247,16 +247,22 @@ if ($Mode -eq 'Direct') {
     New-Item -ItemType Directory -Path $updates -Force | Out-Null
     $stagedManifest = Join-Path $updates 'latest.json'
     $stagedInstaller = Join-Path $updates 'update.exe'
-    Copy-Item -LiteralPath $manifest -Destination $stagedManifest
-    Copy-Item -LiteralPath $final -Destination $stagedInstaller
+    if ($Mode -ne 'Live') {
+        Copy-Item -LiteralPath $manifest -Destination $stagedManifest
+        Copy-Item -LiteralPath $final -Destination $stagedInstaller
+    }
     if ($Mode -eq 'Reject') {
         # Modifying the cached copy leaves the release fixture intact.
         [IO.File]::AppendAllText($stagedInstaller, 'Upgrade test tamper marker')
     }
     $updaterApp = Start-App
     switch ($Mode) {
-        'OnClose' {
-            Invoke-WebView 'queue' $BootstrapVersion
+        { $_ -in 'OnClose', 'Live' } {
+            $action = if ($Mode -eq 'Live') { 'live' } else { 'queue' }
+            Invoke-WebView $action $BootstrapVersion
+            if ($Mode -eq 'Live' -and (Get-FileHash -LiteralPath $stagedInstaller).Hash -ne (Get-FileHash -LiteralPath $final).Hash) {
+                throw 'The app downloaded different installer bytes.'
+            }
             Assert-Installed $BootstrapVersion
             Write-Host 'Closing the app normally to trigger the queued update.'
             Close-App $updaterApp
@@ -283,7 +289,7 @@ if ($Mode -eq 'Direct') {
 Assert-Installed '0.11.0'
 Test-PackagedReader
 if (-not $upgradedApp) { $upgradedApp = Start-App }
-$check = if ($Mode -eq 'OnClose') { 'remembered' } else { 'preserved' }
+$check = if ($Mode -in 'OnClose', 'Live') { 'remembered' } else { 'preserved' }
 Invoke-WebView $check '0.11.0'
 Close-App $upgradedApp
 Assert-Installed '0.11.0'
