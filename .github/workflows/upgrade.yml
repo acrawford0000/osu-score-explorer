@@ -1,0 +1,20 @@
+name: Windows upgrade
+on:
+  workflow_dispatch:
+  push:
+    branches: ['verify-upgrade/**']
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the Windows installer against 0.10.0
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/test-upgrade.ps1
