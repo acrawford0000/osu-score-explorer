@@ -9,12 +9,27 @@ jobs:
   upgrade:
     runs-on: windows-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(github.event_name == 'push' && '["Direct","OnClose","Restart","Reject"]' || '["Direct"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify the Windows installer against 0.10.0
+      - name: Fetch installer fixtures from Releases
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./scripts/test-upgrade.ps1
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'upgrade'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          gh release download v0.10.0 -p '*-setup.exe' -D $dir
+          if ($LASTEXITCODE) { throw 'Missing 0.10.0 setup' }
+          $files = @('-p', '*-setup.exe', '-p', 'latest.json')
+          if ('${{ matrix.mode }}' -ne 'Direct') { $files += @('-p', 'bootstrap.exe') }
+          gh release download v0.11.0 @files -D $dir
+          if ($LASTEXITCODE) { throw 'Missing staged upgrade files' }
+      - name: Exercise the Windows app and check installation and data
+        shell: pwsh
+        run: ./scripts/test-upgrade.ps1 -Mode ${{ matrix.mode }}
