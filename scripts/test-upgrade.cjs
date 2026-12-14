@@ -33,7 +33,7 @@ async function connect(port, dependencies, version, action) {
   const websocket = await until(async () => {
     const response = await fetch(endpoint + '/json/version', { signal: AbortSignal.timeout(1000) });
     return (await response.json()).webSocketDebuggerUrl;
-  }, 'WebView2 did not start its CDP endpoint.', 45000);
+  }, 'WebView2 did not start its CDP endpoint.', 22000);
   const browser = await chromium.connectOverCDP(websocket, { timeout: 15000 });
   const page = await until(() => browser.contexts().flatMap(context => context.pages())
     .find(candidate => /^(?:https?:\/\/tauri\.localhost|tauri:\/\/localhost)(?:\/|$)/.test(candidate.url())),

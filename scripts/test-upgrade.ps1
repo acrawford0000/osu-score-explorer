@@ -16,7 +16,7 @@ $binary = Join-Path $installPath 'score-explorer.exe'
 $dataPath = Join-Path $env:LOCALAPPDATA 'dev.score-explorer.desktop'
 $database = Join-Path $dataPath 'library.sqlite'
 $gameSource = Join-Path $env:RUNNER_TEMP 'Upgrade test game source'
-$debugPort = 18937
+$debugPort = 9222
 $driver = Join-Path $PSScriptRoot 'test-upgrade.cjs'
 $testDependencies = Join-Path $env:RUNNER_TEMP 'score-explorer-test-dependencies'
 $previous = Join-Path $assets 'osu-score-explorer-0.10.0-windows-x64-setup.exe'
@@ -88,7 +88,20 @@ function Install-App([string] $Installer, [switch] $FirstInstall) {
 
 function Start-App {
     # The test needs a real, visible Windows main window to send CloseMainWindow.
-    Start-Process -FilePath $binary -PassThru
+    $started = Start-Process -FilePath $binary -PassThru -WorkingDirectory $installPath
+    Start-Sleep -Seconds 4
+    $started.Refresh()
+    Write-Host "Desktop process $($started.Id) title $($started.MainWindowTitle) handle $($started.MainWindowHandle) exit code $($started.ExitCode)"
+    Write-Host "Profile present $(Test-Path -LiteralPath $database)"
+    Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" |
+        Where-Object { $_.ParentProcessId -eq $started.Id } |
+        ForEach-Object { Write-Host "WebView host $($_.ProcessId) flags $($_.CommandLine)" }
+    if ($started.HasExited) {
+        Get-WinEvent -LogName Application -MaxEvents 15 | Where-Object { $_.Message -match 'score-explorer' } |
+            ForEach-Object { Write-Host $_.Message }
+        throw "App exited before its UI was ready."
+    }
+    return $started
 }
 
 function Invoke-WebView([string] $Action, [string] $Version) {
@@ -202,8 +215,8 @@ if ($Mode -ne 'Direct' -and (Get-Content -Raw -LiteralPath $manifest | ConvertFr
 
 & npm install --prefix $testDependencies --no-audit --no-fund --ignore-scripts 'playwright-core@1.58.2'
 if ($LASTEXITCODE -ne 0) { throw 'Could not install the test driver.' }
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$debugPort"
-if ($Mode -eq 'Restart') {
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$debugPort --disable-gpu"
+if ($IsWindows) {
     # NSIS can relaunch via the Windows shell without inheriting this PowerShell environment.
     $webViewPolicy = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
     if (-not (Test-Path -LiteralPath $webViewPolicy)) {
