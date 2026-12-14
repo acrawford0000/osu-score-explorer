@@ -95,7 +95,7 @@ function Start-App {
     Write-Host "Profile present $(Test-Path -LiteralPath $database)"
     Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" |
         Where-Object { $_.ParentProcessId -eq $started.Id } |
-        ForEach-Object { Write-Host "WebView host $($_.ProcessId) flags $($_.CommandLine)" }
+        ForEach-Object { Write-Host "WebView host $($_.ProcessId) with test port $($_.CommandLine.Contains('--remote-debugging-port'))" }
     if ($started.HasExited) {
         Get-WinEvent -LogName Application -MaxEvents 15 | Where-Object { $_.Message -match 'score-explorer' } |
             ForEach-Object { Write-Host $_.Message }
@@ -216,9 +216,10 @@ if ($Mode -ne 'Direct' -and (Get-Content -Raw -LiteralPath $manifest | ConvertFr
 & npm install --prefix $testDependencies --no-audit --no-fund --ignore-scripts 'playwright-core@1.58.2'
 if ($LASTEXITCODE -ne 0) { throw 'Could not install the test driver.' }
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$debugPort --disable-gpu"
-if ($IsWindows) {
-    # NSIS can relaunch via the Windows shell without inheriting this PowerShell environment.
-    $webViewPolicy = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+# Hosted Windows runs elevated. WebView2 ignores HKCU and environment overrides
+# there. Scope the test flag to the app executable in this disposable VM.
+if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+    $webViewPolicy = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
     if (-not (Test-Path -LiteralPath $webViewPolicy)) {
         New-Item -Path $webViewPolicy -Force | Out-Null
     }
