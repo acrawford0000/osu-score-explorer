@@ -4,7 +4,8 @@ on:
   push:
     branches: ['verify-upgrade/**']
 permissions:
-  contents: read
+  # GitHub requires push access to read a draft release. Only the download step uses this token.
+  contents: write
 jobs:
   upgrade:
     runs-on: windows-latest
