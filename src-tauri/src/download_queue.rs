@@ -137,7 +137,6 @@ fn batch(
     root: &Path,
     scratch: &Path,
     sets: &BTreeMap<u32, Vec<String>>,
-    selected: &HashSet<String>,
     ctl: &Arc<Controller>,
     downloader: Arc<Routes>,
 ) -> Result<(), String> {
@@ -283,7 +282,7 @@ fn batch(
                 }
             }
         }
-        totals(c, root, ctl, Some(selected))?;
+        totals(c, root, ctl)?;
     }
     network.join().map_err(|_| "Download scheduler stopped")??;
     Ok(())
@@ -305,28 +304,36 @@ pub(super) fn run_with(
         s.active_downloads = 0;
         s.installed_sets = 0;
     });
-    let (mut c, root, selected) = prepare(path, &options)?;
+    let Some((mut c, root)) = prepare(path, &options, &ctl)? else {
+        return Ok(());
+    };
     // Give entries declared unavailable by the old single-mirror implementation a fresh chance once.
     if sources::value(&c, "mirror_policy").as_deref() != Some(POLICY) {
-        c.execute("UPDATE download_jobs SET state='pending',error='' WHERE target=?1 AND state IN ('failed','mismatch')",[root.to_string_lossy()]).map_err(|e|e.to_string())?;
+        c.execute(
+            "UPDATE download_jobs SET state='pending',error=''
+             WHERE target=?1 AND state IN ('failed','mismatch')
+                 AND hash IN (SELECT hash FROM download_batch_maps)",
+            [root.to_string_lossy()],
+        )
+        .map_err(|e| e.to_string())?;
         c.execute(
             "INSERT OR REPLACE INTO metadata VALUES('mirror_policy',?1)",
             [POLICY],
         )
         .map_err(|e| e.to_string())?;
     }
-    let jobs: Vec<String> = {
-        let mut q = c
-            .prepare("SELECT hash FROM download_jobs WHERE target=?1 AND state='pending'")
-            .map_err(|e| e.to_string())?;
-        q.query_map([root.to_string_lossy()], |r| r.get(0))
-            .map_err(|e| e.to_string())?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?
-    };
+    let jobs = pending_jobs(&c, &root)?;
     let mut known: BTreeMap<u32, Vec<String>> = BTreeMap::new();
     let mut unknown = Vec::new();
-    for hash in jobs.into_iter().filter(|h| selected.contains(h)) {
+    for hash in jobs {
+        if ctl.pause.load(Ordering::Acquire) {
+            break;
+        }
+        if matches!(options.request, Request::Resume)
+            && saved_batch::ready_on_disk(&c, &root, &hash)?
+        {
+            continue;
+        }
         let id: Option<u32> = c
             .query_row("SELECT set_id FROM map_ids WHERE hash=?1", [&hash], |r| {
                 r.get(0)
@@ -360,16 +367,8 @@ pub(super) fn run_with(
             break;
         }
         if !known.is_empty() {
-            totals(&c, &root, &ctl, Some(&selected))?;
-            batch(
-                &mut c,
-                &root,
-                &scratch,
-                &known,
-                &selected,
-                &ctl,
-                downloader.clone(),
-            )?;
+            totals(&c, &root, &ctl)?;
+            batch(&mut c, &root, &scratch, &known, &ctl, downloader.clone())?;
             seen.extend(known.keys().copied());
             known.clear();
         }
@@ -402,9 +401,10 @@ pub(super) fn run_with(
                         params![hash, id, set],
                     )
                     .map_err(|e| e.to_string())?;
-                    if !crate::maps::cached(&c, &hash)?.is_empty() {
-                        job(&c, &root, &hash, "installed", "")?;
-                    } else if seen.contains(&(set as u32)) {
+                    if saved_batch::ready_on_disk(&c, &root, &hash)? {
+                        continue;
+                    }
+                    if seen.contains(&(set as u32)) {
                         job(
                             &c,
                             &root,
@@ -436,16 +436,18 @@ pub(super) fn run_with(
     if scratch.parent() == Some(path.parent().unwrap().join("beatmap-downloads").as_path()) {
         let _ = fs::remove_dir_all(&scratch);
     }
-    totals(&c, &root, &ctl, Some(&selected))?;
+    totals(&c, &root, &ctl)?;
     ctl.change(|s| {
-        s.phase = if ctl.pause.load(Ordering::Acquire) {
+        s.phase = if ctl.pause.load(Ordering::Acquire) || s.pending > 0 {
             "paused"
         } else {
             "finished"
         }
         .into();
-        s.message = if s.phase == "paused" {
+        s.message = if ctl.pause.load(Ordering::Acquire) {
             "Downloads paused. Resume when ready.".into()
+        } else if s.pending > 0 {
+            "Some downloads are still queued. Resume to continue.".into()
         } else {
             format!(
                 "{} revisions ready · {} unavailable after automatic mirror recovery",

@@ -11,9 +11,11 @@ osu! Score Explorer brings local **stable and lazer scores** into one desktop sc
 ## Explore your scores
 
 - Browse artwork cards or switch to a detailed score table.
-- Copy your current score page or progression table as aligned text for Discord, with message-sized parts for longer tables.
+- Copy selected scores across pages, a full page or a progression table for Discord. Export every matching row to CSV with player, source, mods and estimated FC gain.
 - Search by song, artist, difficulty, or mapper.
-- Filter by player, gamemode, stable/lazer, mods, date, star rating, and misses.
+- Filter by player, mode, source, UTC dates, stars, PP, accuracy and misses. Match mods exactly, require several together or exclude them.
+- Choose **Save search** to name a filter and sort combination. Reopening a search includes newly imported plays that match it.
+- Reverse the sort order for oldest first or lower values first. **Best per map** keeps the highest result for the current sort metric per player, mode and revision across mods. Date keeps the latest play.
 - Keep a player's stable and lazer scores together across matching usernames and known name changes, with one player option regardless of capitalization.
 - Keep both clients selected or explore either history on its own.
 - Connect multiple stable and lazer installations, including separate Songs folders.
@@ -23,6 +25,12 @@ osu! Score Explorer brings local **stable and lazer scores** into one desktop sc
 - See achieved combo alongside the map's maximum combo.
 - See hit counts on every card to understand exactly how a near-SS play fell short.
 - Search and refine your library while results update in the background.
+
+## Compare attempts and players
+
+Open a score and expand **Attempt history** to compare it with your previous attempt, best PP, best accuracy or a play you choose. The default comparison matches player, map revision, mode, mods, rate and gameplay settings. You can widen it to include other settings. No replay is required.
+
+**Compare players** pairs two imported histories on compatible plays. You can include maps that only one player has played. These views and the retry list use the full imported history independently of the filters in Explore.
 
 ## Save your replays
 
@@ -39,6 +47,8 @@ Open a score and choose **Play song** to listen to its installed beatmap audio f
 ## Recover missing beatmaps
 
 Enable **automatic beatmap downloads** when importing a score history, or start them later in Settings. Choose a Songs folder and download missing sets **without video**, with progress and pause/resume controls. Matching scores, stars, PP, and FC estimates update as each set finishes.
+
+**Resume saved batch** keeps the original player, destination and exact map revisions, even after a restart. Choose **Start new batch** to replace that selection. Older queues retain retryable jobs from the last destination and can include several players.
 
 Download up to three sets at once. The app automatically tries other mirrors when a source is unavailable or rate limits requests.
 
@@ -58,11 +68,23 @@ Set minimum and maximum star ratings to explore a difficulty range. Your filters
 
 Setting **Maximum misses** shows 1–N misses and excludes zero-miss plays. **Max non-300s** shows 1–N imperfect judgments and excludes SSs, while keeping FCs with 100s or 50s. Clear either field to remove that limit.
 
+## Pick a retry for tonight
+
+Open **Retry list**, choose a player and mode, and look under **Suggested retries**. Explorer considers older near misses, including favorites from years ago. Only recent results set the automatic difficulty limit.
+
+- Strong plays are full combos or close runs at 94% accuracy or better. Explorer groups comparable speeds and difficulty modifiers and requires six different map revisions in the last 120 days. Each map counts once, even after repeated attempts.
+- The ceiling is the 70th percentile of the per-map median star ratings plus 0.15★. If the last 30 days also have six qualifying maps and suggest a lower limit, that lower limit wins.
+- With a 4.65★ ceiling, an old 4.6★ choke can qualify while a 6.8★ choke stays out. Two recent runs below 90% accuracy or above six misses after the last close attempt pause a suggestion. A new close attempt can bring it back.
+- Up to five goals are ranked by repeated close attempts, misses, accuracy, combo, recency and fit. Estimated PP gain has a small influence. A full combo already on record removes that target from suggestions. **Count FCs with any mods** widens the completion check.
+- **Maximum stars** lowers the ceiling or sets a cap for groups with sparse history. You can always choose **Add to retry list** on a score, add notes, reorder targets, mark them done, or undo a removal. Pins stay visible when a later FC is found.
+
+This is a difficulty estimate based on retained scores. The app uses the latest scan for map availability. Different patterns can feel very different at the same star rating.
+
 ## See your progression
 
-Explore average **star rating, PP, and accuracy** by month or year. Hover or focus a chart point to see its exact average and how many scores contributed to it.
+Explore average **star rating, PP, and accuracy** by month or year. Hover or focus a chart point to see its average and sample size. Select it or a table period to open the contributing scores. **Back to progression** returns to the chart. All dates use UTC.
 
-Choose a player and gamemode, narrow the history with your score filters, and compare all attempts with the best result per map and mod combination in each period.
+Choose a player and mode. Remove individual filters or turn on **Full history** to temporarily ignore Explorer filters. Compare all attempts with the best result per map and mod combination in each period.
 
 ## Make it yours
 

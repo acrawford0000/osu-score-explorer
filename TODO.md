@@ -1,5 +1,39 @@
 # Planned features
 
+## Next priorities after 0.9.0
+
+### Recover a missing score or replay
+
+- [ ] From a score, locate the exact beatmap locally, download its set, skip it or retry one failed item. Explain whether a lookup needs the API, the network failed, or only a different revision was found. Keep exact-hash checks for calculations and replays. [Why revisions change](https://github.com/ppy/osu/issues/37372)
+- [ ] Distinguish local, verified online, unavailable and unchecked replays at a glance. Filter confirmed results without treating unchecked pages as missing. Keep lookups limited to visible or requested plays.
+- [ ] Add **Show in folder** after replay export and test playback handoff separately for both clients.
+- [ ] Revalidate local availability for the suggested retry maps when files move outside Explorer. Offer recovery if a map disappeared since the last scan.
+
+### Manage shared and borrowed libraries
+
+- [ ] Name and hide individual sources. Track every score’s source memberships, preview affected plays, and preserve shared plays if another folder still owns them.
+- [ ] Let players review and undo account links, including reassignment of pinned goals and saved searches when a name is linked to an ID.
+- [ ] Add a local-only preference covering automatic profile lookups, replays and beatmap recovery.
+- [ ] Show newly repaired maps by source after a rescan. Retry just failed sources and cancel safely between folders. Share validation of repeated map folders and remeasure against the four-source baseline of 59.4 seconds.
+
+## Experiments
+
+- [ ] Compare the five automatic picks with sorting by estimated FC gain. Check time to choose a map and whether the player retries it. Evaluate the 30/120-day limits and accuracy thresholds separately for all four modes with consenting players.
+- [ ] Compare two periods on shared revisions with matching rules, mods and rates. Show sample overlap and PP and accuracy changes next to the ordinary averages. Suppress conclusions for thin samples. [osu-stats comparison](https://github.com/marcel4277/osu-stats)
+- [ ] Try jumping to a first miss or looping a break from a verified replay in one ruleset. Validate the timestamp against playback and measure time to find a mistake. [Kumori](https://github.com/Lorenso0/Kumori) and [Rewind](https://github.com/abstrakt8/rewind)
+- [ ] Pilot a portable archive of selected history, images, preferences, saved searches and retry lists. Exclude credentials, preview restores and verify score counts, goals and duplicate links on a second PC. [osu! local profiles backup history](https://github.com/jonathant09/osu-local-profiles/blob/main/CHANGELOG.md#1220)
+
+## Completed in 0.9.0
+
+- [x] Correct stable mod flags and UTC dates. Add exact, contains and exclusion searches, filter conflict explanations and focused recovery actions.
+- [x] Show inherited filters in Progression. Add full history and open contributing scores from each period, including unique-map aggregation.
+- [x] Compare previous, best and selected attempts on an exact map revision, with an option to broaden the comparison.
+- [x] Save dynamic searches. Pin, reorder, annotate, complete and restore retry targets independently. Suggest up to five goals from recent form and show later FCs.
+- [x] Add PP and accuracy ranges, reversible sorting, best per map, estimated FC gain and optional filtering of earlier chokes after an FC.
+- [x] Compare two imported players on compatible scores, include unmatched maps on request, copy selected rows and export filtered CSV.
+- [x] Validate and discard folder drafts, restore the pre-sample view, rescan stable or an individual folder and report added scores.
+- [x] Resume an exact saved batch with the original player and destination after restart.
+
 ## Replay availability and playback
 
 - [x] Detect available local replay data without requiring a manual replay export.
@@ -15,8 +49,6 @@
 
 ## More exploration
 
-- [ ] Saved searches and personal retry lists.
-- [ ] Compare attempts on the same map.
 - [ ] More dashboard statistics and milestone views.
 - [ ] Optional online beatmap information.
 - [ ] Collection editing.
@@ -35,7 +67,6 @@
 - [x] Keep a persistent download queue with pause/resume, retry/backoff, and one download per mapset.
 - [x] Refresh exact-hash score metadata, artwork, stars, PP, and FC PP after each installation, including retained lazer calculation inputs.
 - [x] Download three sets concurrently with automatic mirror failover and shared rate-limit cooldowns.
-- [ ] Add a manual retry action for unavailable historical revisions.
 - [ ] Watch for externally installed beatmaps and batch their changes into the same incremental recovery path.
 - [x] Provide compact sidebar playback, expanded seek/volume controls, and a draggable in-app player.
 

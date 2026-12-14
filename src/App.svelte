@@ -25,6 +25,12 @@
     Info,
     Download,
   } from '@lucide/svelte';
+  import RetryList from './lib/RetryList.svelte';
+  import { retryScope, readRetryLists, writeRetryLists, pinRetry } from './lib/retry';
+  import Attempts from './lib/Attempts.svelte';
+  import ComparePlayers from './lib/ComparePlayers.svelte';
+  import SavedSearches from './lib/SavedSearches.svelte';
+  import { criteria, conflicts, fullHistory } from './lib/exploration';
   import Artwork from './lib/Artwork.svelte';
   import CopyTable from './lib/CopyTable.svelte';
   import TrendChart from './lib/TrendChart.svelte';
@@ -32,7 +38,11 @@
   import DownloadPanel from './lib/DownloadPanel.svelte';
   import {
     defaultFilters,
-    modLabel,
+    playerKey,
+    attemptKey,
+    modNames,
+    gainLabel,
+    type Drill,
     scoreMods,
     hitBreakdown,
     scoreWebsiteLink,
@@ -61,6 +71,7 @@
     checkOnlineReplay,
     type OnlineReplayStatus,
     saveSources,
+    saveCsv,
     audioTrack,
     startDownloads,
     downloadStatus,
@@ -97,7 +108,48 @@
   }
   let filters = $state<Filters>({ ...defaultFilters, ...read('sx-filters', {}) });
   let view = $state<'cards' | 'table'>(read('sx-view', 'cards'));
-  let section = $state<'explore' | 'trends' | 'settings'>('explore');
+  let section = $state<'explore' | 'trends' | 'settings' | 'retry' | 'compare'>('explore');
+  let retryLists = $state(readRetryLists());
+  let retryError = $state(false);
+  $effect(() => {
+    retryError = !writeRetryLists($state.snapshot(retryLists));
+  });
+  function isPinned(score: Score) {
+    const scope = retryScope(playerKey(score), String(score.mode), sample);
+    return retryLists[scope]?.pins.some((p) => p.key === attemptKey(score));
+  }
+  let entireHistory = $state(false);
+  let drill = $state.raw<Drill | null>(null);
+  let returnPage = 0,
+    returnScroll = 0,
+    restoreScroll: number | null = null;
+  const inAnalysis = $derived(section === 'trends' || !!drill);
+  let effective = $derived(inAnalysis && entireHistory ? fullHistory(filters) : filters);
+  function openPeriod(period: string) {
+    if (searching) return;
+    returnPage = page;
+    returnScroll = window.scrollY;
+    drill = { period, metric, unique };
+    page = 0;
+    section = 'explore';
+  }
+  function backToTrends() {
+    page = returnPage;
+    restoreScroll = returnScroll;
+    drill = null;
+    section = 'trends';
+  }
+  let marked = $state<string[]>([]);
+
+  let exportingCsv = $state(false);
+  function exportAll() {
+    if (!worker || searching || exportingCsv) return;
+    exportingCsv = true;
+    worker.postMessage({ type: 'export', filters: $state.snapshot(effective), drill });
+  }
+  function markPlayer() {
+    if (!sample) localStorage.setItem('sx-player-selected', 'yes');
+  }
   let theme = $state(localStorage.getItem('sx-theme') || 'dark');
   let scores = $state.raw<Score[]>([]),
     sample = $state(false),
@@ -116,6 +168,17 @@
       ].filter((s) => s.root),
     ),
   );
+  let draftSources = $state<GameSource[]>([]);
+  let folderError = $state('');
+  let draftAutomatic = $state(false),
+    draftSongs = $state('');
+  function editFolders() {
+    draftSources = $state.snapshot(gameSources);
+    draftSongs = downloadSongs;
+    draftAutomatic = automaticDownloads;
+    folderError = '';
+    importing = true;
+  }
   let replayFolder = $state(read<string>('sx-replay-folder', ''));
   let automaticDownloads = $state(read<boolean>('sx-auto-downloads', false));
   let downloadSongs = $state(read<string>('sx-download-songs', ''));
@@ -130,7 +193,7 @@
     identityAliases = $state('');
   const downloadFolders = $derived([
     ...new Set(
-      gameSources
+      (importing ? draftSources : gameSources)
         .filter((s) => s.kind === 'stable' && s.root)
         .map((s) => s.songs || `${s.root.replace(/[\\/]+$/, '')}/Songs`),
     ),
@@ -263,6 +326,7 @@
       return s ? [s] : [];
     }),
   );
+  let copyScores = $derived(marked.length ? marked.flatMap((id) => byId.get(id) ?? []) : visible);
   let replayPageKey = $derived(
     JSON.stringify([...new Set([...(selected ? [selected.id] : []), ...visible.map((s) => s.id)])]),
   );
@@ -352,12 +416,48 @@
       type: 'module',
     });
     worker = background;
-    background.onmessage = (event: MessageEvent<QueryResult>) => {
+    background.onmessage = (
+      event: MessageEvent<QueryResult | { csv: string | null; error?: string; count: number }>,
+    ) => {
+      if ('csv' in event.data) {
+        exportingCsv = false;
+        if (!event.data.csv) {
+          error = event.data.error || 'CSV export failed.';
+          return;
+        }
+        if (isDesktop) {
+          exportingCsv = true;
+          const count = event.data.count;
+          void saveCsv(event.data.csv)
+            .then((saved) => {
+              if (saved) message = `Saved ${count.toLocaleString()} scores to CSV.`;
+            })
+            .catch((e) => (error = String(e)))
+            .finally(() => (exportingCsv = false));
+          return;
+        }
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(
+          new Blob([event.data.csv], { type: 'text/csv;charset=utf-8' }),
+        );
+        a.download = `osu-scores-${new Date().toISOString().slice(0, 10)}.csv`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+        message = `Prepared ${event.data.count.toLocaleString()} scores for CSV download.`;
+        return;
+      }
       if (event.data.requestId !== requestId) return;
       result = event.data;
+      if (restoreScroll !== null) {
+        const y = restoreScroll;
+        restoreScroll = null;
+        void tick().then(() => window.scrollTo(0, y));
+      }
+      if (page > clampPage(page, result.total, size)) page = clampPage(page, result.total, size);
       searching = false;
     };
     background.onerror = () => {
+      exportingCsv = false;
       error = 'The search worker stopped. Reopen the application to retry.';
       searching = false;
     };
@@ -374,7 +474,8 @@
     const background = worker;
     const query = {
       requestId: ++requestId,
-      filters: $state.snapshot(filters),
+      filters: $state.snapshot(effective),
+      drill,
       page,
       size,
       metric,
@@ -439,9 +540,24 @@
         p.names.some((n) => n.toLowerCase() === filters.player.toLowerCase()),
       );
       if (matching.length === 1) filters.player = matching[0].value;
+      else if (players.length && !/^(id|name):/.test(filters.player)) {
+        filters.player = '';
+        message = 'The saved name could not identify one player. Choose a player to continue.';
+      }
     }
   });
-  let mods = $derived([...new Set(scores.map((s) => scoreMods(s)))].sort());
+  let allMods = $derived([...new Set(scores.flatMap(modNames))].sort());
+  let modChoices = $derived([...new Set([...scores.map(scoreMods), ...allMods, 'NM'])].sort());
+  let mods = $derived(
+    filters.mod && !modChoices.includes(filters.mod) ? [...modChoices, filters.mod] : modChoices,
+  );
+  let wantedMods: string[] = $derived(filters.mod.match(/.{1,2}/g) ?? []);
+  function toggleMod(m: string) {
+    const current = wantedMods.filter((value) => value !== 'NM');
+    filters.mod = (
+      current.includes(m) ? current.filter((value) => value !== m) : [...current, m]
+    ).join('');
+  }
   let currentPreset = $derived(presets.find((p) => p.id === filters.preset) || presets[0]);
   let trendPoints = $derived(result.points);
   let rated = $derived(scores.filter((s) => s.stars !== null).length);
@@ -456,14 +572,20 @@
     { label: 'Years in view', value: new Set(filteredDates).size.toLocaleString() },
   ]);
   $effect(() => {
-    localStorage.setItem('sx-filters', JSON.stringify(filters));
+    const data = JSON.stringify(filters);
+    if (!sample) localStorage.setItem('sx-filters', data);
     page = 0;
+    marked = [];
   });
   $effect(() => {
-    localStorage.setItem('sx-view', JSON.stringify(view));
+    void drill;
+    marked = [];
   });
   $effect(() => {
-    void section;
+    if (!sample) localStorage.setItem('sx-view', JSON.stringify(view));
+  });
+  $effect(() => {
+    if (section !== 'explore') drill = null;
     window.scrollTo(0, 0);
   });
   $effect(() => {
@@ -471,7 +593,7 @@
     document.documentElement.dataset.theme = theme;
   });
   $effect(() => {
-    localStorage.setItem('sx-metric', JSON.stringify(metric));
+    if (!sample) localStorage.setItem('sx-metric', JSON.stringify(metric));
   });
   onMount(async () => {
     if (isDesktop) {
@@ -506,14 +628,56 @@
           minimumFractionDigits: digits,
           maximumFractionDigits: digits,
         });
+  let sampleView: {
+    filters: Filters;
+    view: 'cards' | 'table';
+    metric: typeof metric;
+    bucket: typeof bucket;
+    unique: boolean;
+    advanced: boolean;
+    entireHistory: boolean;
+  } | null = null;
+  function restoreView() {
+    if (!sample) return;
+    sample = false;
+    drill = null;
+    if (sampleView)
+      ({ filters, view, metric, bucket, unique, advanced, entireHistory } = sampleView);
+    sampleView = null;
+    message = '';
+  }
+  async function returnToLibrary() {
+    try {
+      if (isDesktop) library = await loadLibrary();
+      scores = library?.scores ?? [];
+      if (library?.gameSources) gameSources = library.gameSources;
+      restoreView();
+      section = 'explore';
+    } catch (e) {
+      error = String(e);
+    }
+  }
   function demo() {
+    if (sample) return;
+    drill = null;
+    sampleView = {
+      filters: $state.snapshot(filters),
+      view,
+      metric,
+      bucket,
+      unique,
+      advanced,
+      entireHistory,
+    };
+    entireHistory = false;
     scores = demoScores();
     sample = true;
-    filters = { ...defaultFilters, player: 'Sample player' };
+    filters = { ...defaultFilters, player: 'name:sample player' };
     message = 'Sample library loaded. Values are illustrative; your files have not been imported.';
   }
   function defaultPlayer() {
     if (
+      !filters.player &&
       !localStorage.getItem('sx-player-selected') &&
       library?.defaultPlayer &&
       scores.some((s) => s.player === library!.defaultPlayer)
@@ -697,19 +861,29 @@
       multiple: false,
       title: 'Choose a stable Songs folder for downloaded beatmaps',
     });
-    if (typeof folder === 'string') downloadSongs = folder;
+    if (typeof folder === 'string') {
+      if (importing) draftSongs = folder;
+      else downloadSongs = folder;
+    }
   }
-  async function beginDownloads() {
+  async function beginDownloads(action: 'new' | 'resume' | 'automatic' = 'new') {
     try {
-      if (!downloadSongs.trim()) {
+      const songs = importing ? draftSongs : downloadSongs;
+      if (action !== 'resume' && !songs.trim()) {
         error = 'Choose a Songs folder for downloaded beatmaps first.';
-        importing = true;
+        editFolders();
         return;
       }
-      await startDownloads({
-        songs: downloadSongs,
-        player: filters.player || null,
-      });
+      await startDownloads(
+        action === 'resume'
+          ? { action }
+          : {
+              action,
+              songs,
+              player: filters.player || null,
+              playerLabel: selectedPlayerLabel,
+            },
+      );
       queue = {
         running: true,
         phase: 'preparing',
@@ -724,10 +898,12 @@
         updates: [],
         issues: [],
       };
+      if (importing && action !== 'resume') downloadSongs = songs;
       importing = false;
       error = '';
     } catch (e) {
-      error = String(e);
+      if (importing) folderError = String(e);
+      else error = String(e);
     }
   }
   async function pauseQueue() {
@@ -738,24 +914,36 @@
     }
   }
   function addSource(kind: 'stable' | 'lazer') {
-    gameSources.push({ kind, root: '', songs: null });
-    importing = true;
+    if (!importing) editFolders();
+    draftSources.push({ kind, root: '', songs: null });
   }
   $effect(() => {
     localStorage.setItem('sx-game-sources', JSON.stringify(gameSources));
   });
   async function persistSources() {
     if (!isDesktop) return;
-    gameSources = await saveSources($state.snapshot(gameSources).filter((s) => s.root.trim()));
+    const draft = $state.snapshot(draftSources);
+    if (draft.some((s) => !s.root.trim()))
+      throw new Error('Choose a game folder for every entry or remove the empty rows.');
+    gameSources = await saveSources(draft);
+    downloadSongs = draftSongs;
+    automaticDownloads = draftAutomatic;
   }
-  async function saveFolders() {
+  async function saveFolders(thenScan = false) {
+    busy = true;
+    folderError = '';
     try {
       await persistSources();
       importing = false;
       error = '';
-      message = 'Game folders saved. Previously imported scores are kept when a folder is removed.';
+      if (thenScan) await scan();
+      else
+        message =
+          'Game folders saved. Previously imported scores are kept when a folder is removed.';
     } catch (e) {
-      error = String(e);
+      folderError = String(e);
+    } finally {
+      busy = false;
     }
   }
   async function choose(index: number, which: 'root' | 'songs') {
@@ -767,13 +955,13 @@
       title:
         which === 'songs'
           ? 'Choose the Songs folder for this install'
-          : `Choose your ${gameSources[index].kind} folder`,
+          : `Choose your ${draftSources[index].kind} folder`,
     });
     if (typeof path === 'string') {
-      gameSources[index][which] = path;
+      draftSources[index][which] = path;
     }
   }
-  async function scan(force = false, target: 'both' | 'stable' | 'lazer' = 'both') {
+  async function scan(force = false, target: 'both' | 'stable' | 'lazer' | number = 'both') {
     if (queue?.running) {
       error = 'Pause beatmap downloads before starting another import.';
       return;
@@ -785,12 +973,13 @@
     const problems: string[] = [];
     let latest: Library | null = null;
     let completed = 0,
-      calculated = 0;
+      calculated = 0,
+      added = 0;
     try {
-      await persistSources();
       const selectedSources = $state
         .snapshot(gameSources)
-        .filter((s) => target === 'both' || s.kind === target);
+        .filter((s, i) => target === 'both' || s.kind === target || i === target);
+      if (!selectedSources.length) problems.push('No matching game folders configured.');
       for (const source of selectedSources) {
         message = `Scanning ${completed + 1} of ${selectedSources.length}: ${source.root}`;
         try {
@@ -800,6 +989,7 @@
               : await importLazer(source.root, force);
           completed++;
           calculated += latest.calculated;
+          added += latest.newScores ?? 0;
         } catch (e) {
           problems.push(`${source.kind} (${source.root}): ${String(e)}`);
         }
@@ -810,9 +1000,9 @@
     if (latest) {
       library = latest;
       scores = latest.scores;
+      restoreView();
       defaultPlayer();
-      sample = false;
-      message = `Library ready · ${completed} folders checked · ${scores.length.toLocaleString()} combined scores · ${calculated.toLocaleString()} calculations saved`;
+      message = `Library ready · ${completed} folders checked · ${added.toLocaleString()} new scores · ${scores.length.toLocaleString()} combined scores · ${calculated.toLocaleString()} calculations saved`;
     } else message = '';
     error = problems.join(' ');
     busy = false;
@@ -820,9 +1010,13 @@
       void startCalculations().catch((e) => {
         error = String(e);
       });
-    if (latest && automaticDownloads) await beginDownloads();
+    if (latest && automaticDownloads) {
+      await tick();
+      if (!queue?.batch?.resumable) await beginDownloads('automatic');
+    }
   }
   function preset(id: string) {
+    drill = null;
     filters.preset = id;
     section = 'explore';
   }
@@ -831,9 +1025,28 @@
   }
 </script>
 
+{#snippet filterSummary()}
+  {@const active = criteria(filters, currentPreset.label)}
+  {#if active.length}<div class="filter-chips" aria-label="Active filters">
+      {#each active as item}<button
+          class="button small"
+          aria-label={'Remove ' + item.label}
+          onclick={() => Object.assign(filters, item.patch)}>{item.label} <X size={12} /></button
+        >{/each}
+    </div>{/if}
+  {#each conflicts(filters) as item}
+    <div class="notice" role="alert">
+      <Info size={16} /><span>{item.reason}</span><button
+        class="button small"
+        onclick={() => Object.assign(filters, item.patch)}>{item.label}</button
+      >
+    </div>
+  {/each}
+{/snippet}
+
 <svelte:window
   onkeydown={(e) => {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && !busy) {
       selected = null;
       importing = false;
     }
@@ -855,6 +1068,14 @@
       class:active={section === 'trends'}
       class="nav-item"
       onclick={() => (section = 'trends')}><TrendingUp size={18} />Progression</button
+    >
+    <button class:active={section === 'retry'} class="nav-item" onclick={() => (section = 'retry')}
+      ><Target size={18} />Retry list</button
+    >
+    <button
+      class:active={section === 'compare'}
+      class="nav-item"
+      onclick={() => (section = 'compare')}><Trophy size={18} />Compare players</button
     >
     <div class="nav-caption discoveries">DISCOVER</div>
     {#each presets.slice(1) as p}<button
@@ -896,18 +1117,28 @@
             ? 'Explore scores'
             : section === 'trends'
               ? 'Progression'
-              : 'Settings'}</strong
+              : section === 'retry'
+                ? 'Retry list'
+                : section === 'compare'
+                  ? 'Compare players'
+                  : 'Settings'}</strong
         ></span
       >
       <div class="topbar-actions">
-        {#if sample}<span class="sample-badge">SAMPLE DATA</span>{/if}<span class="local-label"
-          ><span class="status-dot"></span> LOCAL FIRST</span
-        ><button class="button primary small" disabled={busy} onclick={() => (importing = true)}
+        {#if sample}<button class="text-button" onclick={returnToLibrary}>Exit sample</button><span
+            class="sample-badge">SAMPLE DATA</span
+          >{/if}<span class="local-label"><span class="status-dot"></span> LOCAL FIRST</span><button
+          class="button primary small"
+          disabled={busy}
+          onclick={editFolders}
           ><FolderOpen size={15} />{busy ? 'Importing…' : 'Import scores'}</button
         >
       </div>
     </header>
     <div class="content">
+      {#if retryError}<p role="alert">
+          Retry changes could not be saved. Check local storage before closing the app.
+        </p>{/if}
       {#if error}<div class="notice error" role="alert">
           <Info size={16} /><span>{error}</span><button
             class="icon-button"
@@ -934,7 +1165,60 @@
             scores</span
           >
         </div>{/if}
-      {#if section === 'explore'}
+      {#if section === 'retry' || section === 'compare'}
+        <div class="page-heading">
+          <div>
+            <div class="eyebrow">{section === 'retry' ? 'PRACTICE' : 'SHARED MAPS'}</div>
+            <h1>
+              {section === 'retry' ? 'Retry list' : 'Compare players'}<span class="pink-dot">.</span
+              >
+            </h1>
+            <p>
+              {section === 'retry'
+                ? 'Choose a goal from your recent form or pin a favorite from score details.'
+                : 'Compare the best plays in two imported histories.'} Uses the full library for this
+              mode.
+            </p>
+          </div>
+        </div>
+        <div class="analysis-controls">
+          {#if section === 'retry'}
+            <label
+              >Player<select bind:value={filters.player} onchange={markPlayer}>
+                <option value="">Choose one player</option>{#each players as p}<option
+                    value={p.value}>{p.label}</option
+                  >{/each}
+              </select></label
+            >
+          {/if}
+          <label
+            >Gamemode<select bind:value={filters.mode}>
+              <option value="">{section === 'compare' ? 'All modes' : 'Choose one mode'}</option
+              ><option value="0">osu!standard</option><option value="1">osu!taiko</option><option
+                value="2">osu!catch</option
+              ><option value="3">osu!mania</option>
+            </select></label
+          >
+        </div>
+        {#if section === 'retry'}
+          <RetryList
+            {scores}
+            player={filters.player}
+            mode={filters.mode}
+            {sample}
+            bind:lists={retryLists}
+            onOpen={(score) => (selected = score)}
+          />
+        {:else}
+          <ComparePlayers
+            {scores}
+            {players}
+            player={filters.player}
+            mode={filters.mode}
+            onOpen={(score) => (selected = score)}
+          />
+        {/if}
+      {:else if section === 'explore'}
         <div class="page-heading">
           <div>
             <div class="eyebrow">EVERY PLAY HAS A STORY</div>
@@ -950,145 +1234,262 @@
               >
             </div>{/each}
         </div>
-        <div class="preset-strip">
-          {#each presets as p}<button
-              class:chosen={filters.preset === p.id}
-              onclick={() => (filters.preset = p.id)}
-              ><p.icon size={15} />{p.label}{#if p.id === 'all'}<span>{number(scores.length)}</span
-                >{/if}</button
-            >{/each}
-        </div>
-        <fieldset class="source-toggles">
-          <legend>Score sources</legend><label
-            ><input type="checkbox" bind:checked={filters.includeStable} />stable</label
-          ><label><input type="checkbox" bind:checked={filters.includeLazer} />lazer</label>
-        </fieldset>
-        <div class="filter-bar">
-          <label class="search-field"
-            ><Search size={18} /><input
-              aria-label="Search scores"
-              placeholder="Search songs, artists, difficulties, mappers…"
-              bind:value={filters.search}
-            />{#if filters.search}<button
-                class="icon-button"
-                aria-label="Clear search"
-                onclick={() => (filters.search = '')}><X size={14} /></button
-              >{/if}</label
-          ><select
-            class="player-filter"
-            aria-label="Player"
-            bind:value={filters.player}
-            onchange={() => localStorage.setItem('sx-player-selected', 'yes')}
-            ><option value="">All players</option>{#each players as player}<option
-                value={player.value}>{player.label}</option
-              >{/each}</select
-          ><select class="mode-filter" aria-label="Gamemode" bind:value={filters.mode}
-            ><option value="0">osu!standard</option><option value="1">osu!taiko</option><option
-              value="2">osu!catch</option
-            ><option value="3">osu!mania</option><option value="">All modes</option></select
-          ><button class="button" class:enabled={advanced} onclick={() => (advanced = !advanced)}
-            ><SlidersHorizontal size={16} />Filters</button
-          ><label class="sort-field"
-            ><span>Sort by</span><select aria-label="Sort scores" bind:value={filters.sort}
-              ><option value="pp">Highest PP</option><option value="stars">Highest stars</option
-              ><option value="fcPp">PP if FC</option><option value="gain">FC PP gain</option><option
-                value="accuracy">Accuracy</option
-              ><option value="date">Most recent</option></select
-            ></label
-          >
-          <div class="view-switch">
+        {#if drill}
+          <div class="notice">
+            <button class="button small" onclick={backToTrends}
+              ><ChevronLeft size={14} />Back to progression</button
+            >
+            <span
+              >{drill.period} UTC · {drill.metric} · {drill.unique
+                ? 'Best per map and mods'
+                : 'All contributing plays'} · {selectedPlayerLabel}</span
+            >
             <button
-              class:chosen={view === 'cards'}
-              aria-label="Card view"
-              onclick={() => (view = 'cards')}><LayoutGrid size={17} /></button
-            ><button
-              class:chosen={view === 'table'}
-              aria-label="Table view"
-              onclick={() => (view = 'table')}><List size={18} /></button
+              class="text-button"
+              onclick={() => (view = view === 'cards' ? 'table' : 'cards')}
+              >{view === 'cards' ? 'Table view' : 'Card view'}</button
             >
           </div>
-        </div>
-        {#if advanced}<div class="advanced-filters">
-            <label
-              title="Show 1 through N non-perfect judgments: 100s, 50s and misses in standard. Excludes SSs; FCs with non-300s remain visible."
-              >Max non-300s<input
-                id="non300"
-                type="number"
-                min="1"
-                step="1"
-                placeholder="Any"
-                value={filters.maxNon300 ?? ''}
-                oninput={(e) =>
-                  (filters.maxNon300 =
-                    e.currentTarget.value === ''
-                      ? null
-                      : Math.max(0, Math.floor(Number(e.currentTarget.value))))}
-              /></label
-            >
-            <label
-              >Minimum stars<input
-                type="number"
-                min="0"
-                step="0.1"
-                bind:value={filters.minStars}
-              /></label
-            ><label
-              >Maximum stars<input
-                type="number"
-                min="0"
-                step="0.1"
-                placeholder="Any"
-                value={filters.maxStars ?? ''}
-                oninput={(e) =>
-                  (filters.maxStars =
-                    e.currentTarget.value === ''
-                      ? null
-                      : Math.max(0, Number(e.currentTarget.value)))}
-              /></label
-            ><label title="Show scores with 1 through N misses. Zero-miss plays are excluded."
-              >Maximum misses<input
-                type="number"
-                min="1"
-                step="1"
-                placeholder="Any"
-                value={filters.maxMisses ?? ''}
-                oninput={(e) =>
-                  (filters.maxMisses =
-                    e.currentTarget.value === ''
-                      ? null
-                      : Math.max(0, Math.floor(Number(e.currentTarget.value))))}
-              /></label
-            ><label
-              >Mods<select bind:value={filters.mod}
-                ><option value="">Any combination</option>{#each mods as m}<option>{m}</option
-                  >{/each}</select
+        {:else}
+          <div class="preset-strip">
+            {#each presets as p}<button
+                class:chosen={filters.preset === p.id}
+                onclick={() => (filters.preset = p.id)}
+                ><p.icon size={15} />{p.label}{#if p.id === 'all'}<span
+                    >{number(scores.length)}</span
+                  >{/if}</button
+              >{/each}
+          </div>
+          <div class="search-options">
+            <fieldset class="source-toggles">
+              <legend>Score sources</legend><label
+                ><input type="checkbox" bind:checked={filters.includeStable} />stable</label
+              ><label><input type="checkbox" bind:checked={filters.includeLazer} />lazer</label>
+            </fieldset>
+            <SavedSearches bind:filters {sample} onLoad={markPlayer} />
+          </div>
+          <div class="filter-bar">
+            <label class="search-field"
+              ><Search size={18} /><input
+                aria-label="Search scores"
+                placeholder="Search songs, artists, difficulties, mappers…"
+                bind:value={filters.search}
+              />{#if filters.search}<button
+                  class="icon-button"
+                  aria-label="Clear search"
+                  onclick={() => (filters.search = '')}><X size={14} /></button
+                >{/if}</label
+            ><select
+              class="player-filter"
+              aria-label="Player"
+              bind:value={filters.player}
+              onchange={markPlayer}
+              ><option value="">All players</option>{#each players as player}<option
+                  value={player.value}>{player.label}</option
+                >{/each}</select
+            ><select class="mode-filter" aria-label="Gamemode" bind:value={filters.mode}
+              ><option value="0">osu!standard</option><option value="1">osu!taiko</option><option
+                value="2">osu!catch</option
+              ><option value="3">osu!mania</option><option value="">All modes</option></select
+            ><button class="button" class:enabled={advanced} onclick={() => (advanced = !advanced)}
+              ><SlidersHorizontal size={16} />Filters</button
+            ><label class="sort-field"
+              ><span>Sort by</span><select aria-label="Sort scores" bind:value={filters.sort}
+                ><option value="pp">{filters.ascending ? 'Lowest PP' : 'Highest PP'}</option><option
+                  value="stars">{filters.ascending ? 'Lowest stars' : 'Highest stars'}</option
+                ><option value="fcPp">PP if FC</option><option value="gain">FC PP gain</option
+                ><option value="accuracy">Accuracy</option><option value="date"
+                  >{filters.ascending ? 'Oldest first' : 'Most recent'}</option
+                ></select
               ></label
-            ><label>From<input type="date" bind:value={filters.from} /></label><label
-              >Through<input type="date" bind:value={filters.to} /></label
-            ><button class="text-button" onclick={() => (filters = { ...defaultFilters })}
-              >Reset all</button
             >
-          </div>{/if}
-        {#if filters.preset === 'comboChoke'}<div class="insight-note">
-            <Info size={17} />
-            <p>
-              <strong>Combo choke:</strong> no recorded misses, but the achieved combo is below the map's
-              maximum. In standard this can happen after a slider break. This identifies the result, not
-              the exact location or cause of the break.
-            </p>
-          </div>{:else if filters.preset === 'ssChoke'}<div class="insight-note">
-            <Info size={17} />
-            <p>
-              SS chokes have 1–{filters.maxNon300 ?? 1} non-perfect judgments and are not SS plays. Change
-              <strong>Max non-300s</strong> to include more: for standard, each 100, 50, or miss counts
-              as one.
-            </p>
-          </div>{/if}
+            <button
+              class="button"
+              aria-label={filters.ascending ? 'Sort descending' : 'Sort ascending'}
+              title={filters.ascending ? 'Sort descending' : 'Sort ascending'}
+              onclick={() => (filters.ascending = !filters.ascending)}
+              >{filters.ascending ? '↑' : '↓'}</button
+            >
+            <div class="view-switch">
+              <button
+                class:chosen={view === 'cards'}
+                aria-label="Card view"
+                onclick={() => (view = 'cards')}><LayoutGrid size={17} /></button
+              ><button
+                class:chosen={view === 'table'}
+                aria-label="Table view"
+                onclick={() => (view = 'table')}><List size={18} /></button
+              >
+            </div>
+          </div>
+          {#if advanced}<div class="advanced-filters">
+              <label
+                title="Show 1 through N non-perfect judgments: 100s, 50s and misses in standard. Excludes SSs; FCs with non-300s remain visible."
+                >Max non-300s<input
+                  id="non300"
+                  type="number"
+                  min="1"
+                  step="1"
+                  placeholder="Any"
+                  value={filters.maxNon300 ?? ''}
+                  oninput={(e) =>
+                    (filters.maxNon300 =
+                      e.currentTarget.value === ''
+                        ? null
+                        : Math.max(0, Math.floor(Number(e.currentTarget.value))))}
+                /></label
+              >
+              <label
+                >Minimum stars<input
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  bind:value={filters.minStars}
+                /></label
+              ><label
+                >Maximum stars<input
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  placeholder="Any"
+                  value={filters.maxStars ?? ''}
+                  oninput={(e) =>
+                    (filters.maxStars =
+                      e.currentTarget.value === ''
+                        ? null
+                        : Math.max(0, Number(e.currentTarget.value)))}
+                /></label
+              ><label title="Show scores with 1 through N misses. Zero-miss plays are excluded."
+                >Maximum misses<input
+                  type="number"
+                  min="1"
+                  step="1"
+                  placeholder="Any"
+                  value={filters.maxMisses ?? ''}
+                  oninput={(e) =>
+                    (filters.maxMisses =
+                      e.currentTarget.value === ''
+                        ? null
+                        : Math.max(0, Math.floor(Number(e.currentTarget.value))))}
+                /></label
+              ><label
+                >Mods<select aria-label="Mods" bind:value={filters.mod}
+                  ><option value="">Any combination</option>{#each mods as m}<option>{m}</option
+                    >{/each}</select
+                ></label
+              ><label
+                >Mod matching<select aria-label="Mod matching" bind:value={filters.modMatch}
+                  ><option value="exact">Exact</option><option value="contains">Contains all</option
+                  ><option value="exclude">Exclude any</option></select
+                ></label
+              >
+              {#if filters.modMatch !== 'exact' && allMods.length}
+                <details class="mod-picker">
+                  <summary>Choose multiple mods</summary>
+                  <div>
+                    {#each allMods as m}<button
+                        type="button"
+                        class="button small"
+                        aria-pressed={wantedMods.includes(m)}
+                        onclick={() => toggleMod(m)}>{m}</button
+                      >{/each}
+                  </div>
+                </details>
+              {/if}
+              <label
+                >Without<select
+                  value=""
+                  onchange={(e) => {
+                    const m = e.currentTarget.value;
+                    if (m && !filters.excludedMods.includes(m))
+                      filters.excludedMods = [...filters.excludedMods, m];
+                    e.currentTarget.value = '';
+                  }}
+                >
+                  <option value="">Exclude a mod…</option>{#each allMods as m}<option
+                      disabled={filters.excludedMods.includes(m)}>{m}</option
+                    >{/each}
+                </select></label
+              >
+              <label
+                >Minimum PP<input
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder="Any"
+                  bind:value={filters.minPp}
+                /></label
+              >
+              <label
+                >Maximum PP<input
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder="Any"
+                  bind:value={filters.maxPp}
+                /></label
+              >
+              <label
+                >Min accuracy %<input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="any"
+                  placeholder="Any"
+                  bind:value={filters.minAccuracy}
+                /></label
+              >
+              <label
+                >Max accuracy %<input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="any"
+                  placeholder="Any"
+                  bind:value={filters.maxAccuracy}
+                /></label
+              >
+              <label>From (UTC)<input type="date" bind:value={filters.from} /></label>
+              <label>Through (UTC)<input type="date" bind:value={filters.to} /></label>
+              <label
+                >Earlier chokes<select bind:value={filters.hideCleared}>
+                  <option value="">Keep all attempts</option><option value="same"
+                    >Hide after FC · same mods</option
+                  ><option value="any">Hide after FC · any mods</option>
+                </select></label
+              >
+              <label
+                class="check-field"
+                title="Highest value for the sort metric per player, mode and map revision, across mods. Date uses the latest play."
+                ><input type="checkbox" bind:checked={filters.bestPerMap} />Best per map</label
+              >
+              <button class="text-button" onclick={() => (filters = fullHistory(filters))}
+                >Clear filters</button
+              >
+            </div>{/if}
+          {@render filterSummary()}
+          {#if filters.preset === 'comboChoke'}<div class="insight-note">
+              <Info size={17} />
+              <p>
+                <strong>Combo choke:</strong> no recorded misses, but the achieved combo is below the
+                map's maximum. In standard this can happen after a slider break. This identifies the result,
+                not the exact location or cause of the break.
+              </p>
+            </div>{:else if filters.preset === 'ssChoke'}<div class="insight-note">
+              <Info size={17} />
+              <p>
+                SS chokes have 1–{filters.maxNon300 ?? 1} non-perfect judgments and are not SS plays.
+                Change
+                <strong>Max non-300s</strong> to include more: for standard, each 100, 50, or miss counts
+                as one.
+              </p>
+            </div>{/if}
+        {/if}
         <div class="results-header">
           <span
             ><strong>{number(result.total)}</strong>
-            {currentPreset.label.toLowerCase()}{#if searching}
-              · Updating results…{/if}{#if filters.search}
+            {drill ? 'contributing plays' : currentPreset.label.toLowerCase()}{#if searching}
+              · Updating results…{/if}{#if effective.search}
               matching “{filters.search}”{/if}</span
           ><span
             >{#if scores.length}{filteredDates[0] ?? '—'} — {filteredDates.at(-1) ?? '—'}<span
@@ -1122,7 +1523,7 @@
               combos, and everything in between.
             </p>
             <div class="empty-actions">
-              <button class="button primary" onclick={() => (importing = true)}
+              <button class="button primary" onclick={editFolders}
                 ><FolderOpen size={17} />Connect your library</button
               ><button class="button" onclick={demo}
                 >Explore a sample library<ArrowUpRight size={16} /></button
@@ -1141,10 +1542,12 @@
         {:else if !result.total}<div class="empty-state">
             <Search size={30} />
             <h2>No plays match these filters.</h2>
-            <p>Try a wider date range or fewer filters.</p>
-            <button class="button" onclick={() => (filters = { ...defaultFilters })}
-              >Reset filters</button
-            >
+            {#if drill}<button class="button" onclick={backToTrends}>Return to chart</button>
+            {:else if !conflicts(filters).length}<p>Try a wider date range or fewer filters.</p>
+              <button class="button" onclick={() => (filters = fullHistory(filters))}
+                >Clear filters for this player and mode</button
+              >
+            {/if}
           </div>
         {:else if view === 'cards'}<div class="score-grid">
             {#each visible as score, i (score.id)}{@const hits = hitBreakdown(score)}
@@ -1188,8 +1591,10 @@
                       <span class="card-hits" title={hits.label} aria-label={hits.label}
                         >{hits.text}</span
                       >
-                      {#if !score.fc && score.fcPp !== null}<span class="fc-estimate"
-                          >{number(score.fcPp)} pp if FC</span
+                      {#if !score.fc && score.fcPp !== null}<span
+                          class="fc-estimate"
+                          title="Estimated PP difference for this play only"
+                          >{number(score.fcPp)} pp if FC ({gainLabel(score)})</span
                         >{/if}
                     </div>
                     <div class="card-secondary">
@@ -1199,7 +1604,7 @@
                           : `${score.misses} miss${score.misses === 1 ? '' : 'es'}`}<span
                           class="middot">·</span
                         >{number(score.combo)} / {number(score.maxCombo)}× combo</span
-                      ><time datetime={score.date}>{score.date.slice(0, 10)}</time>
+                      ><time datetime={score.date}>{score.date.slice(0, 10)} UTC</time>
                     </div>
                   </div></button
                 >
@@ -1225,11 +1630,31 @@
                 </div>
               </article>{/each}
           </div>
-        {:else}<CopyTable
-            title={`Scores · ${selectedPlayerLabel || 'All players'} · Page ${page + 1}`}
+        {:else}
+          <div class="search-options">
+            <div class="setting-actions">
+              <button class="button small" onclick={exportAll} disabled={searching || exportingCsv}
+                ><Download size={14} />{exportingCsv
+                  ? 'Preparing CSV…'
+                  : `Export all ${number(result.total)} to CSV`}</button
+              >
+              {#if marked.length}<button class="text-button" onclick={() => (marked = [])}
+                  >Clear {marked.length} selected</button
+                >{/if}
+            </div>
+            <span class="muted"
+              >{marked.length
+                ? `Copy ${marked.length} selected rows`
+                : 'Copy this page or select rows'} · FC gain is estimated per play</span
+            >
+          </div>
+          <CopyTable
+            title={`Scores · ${selectedPlayerLabel || 'All players'} · ${marked.length ? marked.length + ' selected' : 'Page ' + (page + 1)}`}
             disabled={searching}
             columns={[
               { label: 'Beatmap', maxWidth: 60 },
+              { label: 'Player', maxWidth: 26 },
+              { label: 'Source' },
               { label: 'Mods', maxWidth: 24 },
               { label: 'Stars', right: true },
               { label: 'Accuracy', right: true },
@@ -1237,10 +1662,13 @@
               { label: 'Combo', right: true },
               { label: 'PP', right: true },
               { label: 'PP if FC', right: true },
-              { label: 'Date' },
+              { label: 'Est. gain/play', right: true },
+              { label: 'Date UTC' },
             ]}
-            rows={visible.map((s) => [
+            rows={copyScores.map((s) => [
               `${s.artist} — ${s.title} [${s.difficulty}]${s.fc ? ' · FC' : ''}`,
+              s.player,
+              (s.sources?.length ? s.sources : [s.source]).join('+'),
               scoreMods(s),
               number(s.stars, 2),
               `${number(s.accuracy, 2)}%`,
@@ -1248,6 +1676,7 @@
               `${number(s.combo)}×`,
               number(s.pp, 1),
               number(s.fcPp, 1),
+              gainLabel(s),
               s.date.slice(0, 10),
             ])}
           />
@@ -1255,25 +1684,43 @@
             <table>
               <thead
                 ><tr
-                  ><th>Beatmap</th><th>Mods</th><th>Stars</th><th>Accuracy</th><th>Misses</th><th
-                    >Combo</th
-                  ><th>PP</th><th>PP if FC</th><th>Date</th></tr
+                  ><th>Pick</th><th>Beatmap</th><th>Player · source</th><th>Mods</th><th>Stars</th
+                  ><th>Accuracy</th><th>Misses</th><th>Combo</th><th>PP</th><th>PP if FC</th><th
+                    >Est. gain/play</th
+                  ><th>Date UTC</th></tr
                 ></thead
               ><tbody
-                >{#each visible as score}<tr
+                >{#each visible as score (score.id)}<tr
+                    ><td
+                      ><input
+                        type="checkbox"
+                        checked={marked.includes(score.id)}
+                        disabled={searching}
+                        onchange={(e) =>
+                          (marked = e.currentTarget.checked
+                            ? [...marked, score.id]
+                            : marked.filter((id) => id !== score.id))}
+                        value={score.id}
+                        aria-label={`Select ${score.title} by ${score.player} on ${score.date}`}
+                      /></td
                     ><td
                       ><button class="table-map" onclick={() => (selected = score)}
                         ><strong>{score.artist} — {score.title}</strong><span
                           >{score.difficulty}{score.fc ? ' · FC' : ''}</span
                         ></button
                       ></td
+                    ><td
+                      >{score.player} · {(score.sources?.length
+                        ? score.sources
+                        : [score.source]
+                      ).join('+')}</td
                     ><td><span class="mod-badge">{scoreMods(score)}</span></td><td
                       >{number(score.stars, 2)}</td
                     ><td>{number(score.accuracy, 2)}%</td><td>{score.misses}</td><td
                       >{number(score.combo)}×</td
                     ><td class="numeric-accent">{number(score.pp, 1)}</td><td
                       >{number(score.fcPp, 1)}</td
-                    ><td>{score.date.slice(0, 10)}</td></tr
+                    ><td>{gainLabel(score)}</td><td>{score.date.slice(0, 10)}</td></tr
                   >{/each}</tbody
               >
             </table>
@@ -1326,16 +1773,21 @@
             <p>See how your retained score history changes over time.</p>
           </div>
         </div>
-        <fieldset class="source-toggles">
-          <legend>Score sources</legend><label
-            ><input type="checkbox" bind:checked={filters.includeStable} />stable</label
-          ><label><input type="checkbox" bind:checked={filters.includeLazer} />lazer</label>
-        </fieldset>
+        {#if !entireHistory}<fieldset class="source-toggles">
+            <legend>Score sources</legend><label
+              ><input type="checkbox" bind:checked={filters.includeStable} />stable</label
+            ><label><input type="checkbox" bind:checked={filters.includeLazer} />lazer</label>
+          </fieldset>{/if}
+        <div class="scope-actions">
+          <label
+            ><input type="checkbox" bind:checked={entireHistory} /> Full history for this player and mode</label
+          >
+          {#if entireHistory}<span class="muted">Both sources · Explorer filters paused</span
+            >{:else}{@render filterSummary()}{/if}
+        </div>
         <div class="analysis-controls">
           <label
-            >Player<select
-              bind:value={filters.player}
-              onchange={() => localStorage.setItem('sx-player-selected', 'yes')}
+            >Player<select bind:value={filters.player} onchange={markPlayer}
               ><option value="">Choose one player</option>{#each players as player}<option
                   value={player.value}>{player.label}</option
                 >{/each}</select
@@ -1372,13 +1824,17 @@
                     ? 'Average PP'
                     : 'Average accuracy'}
               </h2>
-              <p>Uses your current explorer filters · {number(result.total)} retained plays</p>
+              <p>
+                {entireHistory ? 'Full history' : 'Explorer filters'} · {number(result.total)} retained
+                plays · UTC · Select a period to see its scores
+              </p>
             </div>
             <span class="sample-badge"
               >{sample ? 'SAMPLE VALUES' : library?.engine || 'NO LIBRARY'}</span
             >
           </div>
           {#if trendPoints.some((p) => p.value !== null)}<TrendChart
+              onOpen={openPeriod}
               points={trendPoints}
               unit={metric === 'stars' ? '★' : metric === 'pp' ? 'pp' : '%'}
             />{:else}<div class="empty-state compact">
@@ -1403,10 +1859,10 @@
           </p>
         </div>
         {#if trendPoints.length}<CopyTable
-            title={`Average ${metric} · ${selectedPlayerLabel} · ${bucket}`}
+            title={`Average ${metric} · ${selectedPlayerLabel} · ${bucket} UTC`}
             disabled={searching}
             columns={[
-              { label: 'Period' },
+              { label: 'Period UTC' },
               { label: `Average ${metric}`, right: true },
               { label: 'Included scores', right: true },
               { label: 'Values unavailable', right: true },
@@ -1422,15 +1878,21 @@
             <table>
               <thead
                 ><tr
-                  ><th>Period</th><th>Average {metric}</th><th>Included scores</th><th
+                  ><th>Period UTC</th><th>Average {metric}</th><th>Included scores</th><th
                     >Values unavailable</th
                   ></tr
                 ></thead
               ><tbody
                 >{#each trendPoints as p}<tr
-                    ><td>{p.period}</td><td class="numeric-accent">{number(p.value, 2)}</td><td
-                      >{p.count}</td
-                    ><td>{p.missing}</td></tr
+                    ><td
+                      ><button
+                        class="text-button"
+                        disabled={!p.count || searching}
+                        onclick={() => openPeriod(p.period)}>{p.period} ↗</button
+                      ></td
+                    ><td class="numeric-accent">{number(p.value, 2)}</td><td>{p.count}</td><td
+                      >{p.missing}</td
+                    ></tr
                   >{/each}</tbody
               >
             </table>
@@ -1448,10 +1910,14 @@
             <FolderOpen size={22} />
             <h2>Sources & exports</h2>
             <p>Read scores from stable and lazer, and choose where to save replay exports.</p>
-            {#each gameSources.filter((s) => s.root) as source}<div class="source-row">
+            {#each gameSources as source, index}<div class="source-row">
                 <span>{source.kind === 'stable' ? 'Stable' : 'Lazer'}</span><code
                   >{source.root}</code
-                ><button class="text-button" onclick={() => (importing = true)}>Configure</button>
+                ><button class="text-button" onclick={editFolders}>Configure</button><button
+                  class="text-button"
+                  disabled={busy || !isDesktop}
+                  onclick={() => scan(false, index)}>Rescan</button
+                >
               </div>{/each}
             <div class="setting-actions">
               <button class="button small" onclick={() => addSource('stable')}
@@ -1519,6 +1985,11 @@
               <button class="button" disabled={busy || !isDesktop} onclick={() => scan()}
                 ><RefreshCw size={16} />Rescan all folders</button
               ><button
+                class="text-button"
+                disabled={busy || !isDesktop}
+                onclick={() => scan(false, 'stable')}>Rescan stable only</button
+              >
+              <button
                 class="text-button"
                 disabled={busy || !isDesktop}
                 onclick={() => scan(false, 'lazer')}>Rescan lazer only</button
@@ -1762,14 +2233,8 @@
                 demo();
                 section = 'explore';
               }}>Explore sample data<ArrowUpRight size={16} /></button
-            >{#if sample && isDesktop}<button
-                class="text-button"
-                onclick={async () => {
-                  library = await loadLibrary();
-                  scores = library.scores;
-                  if (library.gameSources) gameSources = library.gameSources;
-                  sample = false;
-                }}>Return to imported library</button
+            >{#if sample}<button class="text-button" onclick={returnToLibrary}
+                >Return to imported library</button
               >{/if}
           </section>
         </div>
@@ -1791,7 +2256,10 @@
 {#if importing}<div class="modal-backdrop" role="presentation">
     <dialog
       use:showDialog
-      oncancel={() => (importing = false)}
+      oncancel={(e) => {
+        if (busy) e.preventDefault();
+        else importing = false;
+      }}
       class="modal"
       aria-modal="true"
       aria-labelledby="import-title"
@@ -1805,6 +2273,7 @@
         <button
           class="icon-button"
           aria-label="Close import dialog"
+          disabled={busy}
           onclick={() => (importing = false)}><X size={20} /></button
         >
       </div>
@@ -1812,7 +2281,7 @@
         Add as many stable and lazer folders as you use. Each stable install can have its own Songs
         folder. Removing a path keeps its imported score history.
       </p>
-      {#each gameSources as source, i}<div class="install-entry">
+      {#each draftSources as source, i}<div class="install-entry">
           <div class="install-heading">
             <label
               >Client<select aria-label={`Client for folder ${i + 1}`} bind:value={source.kind}
@@ -1821,7 +2290,7 @@
             ><button
               class="text-button"
               aria-label={`Remove folder ${i + 1}`}
-              onclick={() => gameSources.splice(i, 1)}>Remove</button
+              onclick={() => draftSources.splice(i, 1)}>Remove</button
             >
           </div>
           <label class="form-label"
@@ -1858,8 +2327,8 @@
             >{/if}
         </div>{/each}
       <DownloadPanel
-        bind:automatic={automaticDownloads}
-        bind:songs={downloadSongs}
+        bind:automatic={draftAutomatic}
+        bind:songs={draftSongs}
         connectApi={showApiSettings}
         folders={downloadFolders}
         player={selectedPlayerLabel}
@@ -1871,10 +2340,9 @@
         pause={pauseQueue}
       />
       <div class="setting-actions">
-        <button class="button" onclick={() => addSource('stable')}>Add stable folder</button><button
-          class="button"
-          onclick={() => addSource('lazer')}>Add lazer folder</button
-        >
+        <button class="button" disabled={busy} onclick={() => addSource('stable')}
+          >Add stable folder</button
+        ><button class="button" onclick={() => addSource('lazer')}>Add lazer folder</button>
       </div>
       <div class="insight-note">
         <Info size={17} />
@@ -1889,14 +2357,17 @@
           here.
         </p>{/if}
       <div class="modal-actions">
-        <button class="button" onclick={() => (importing = false)}>Close</button><button
-          class="button"
-          disabled={!isDesktop || busy}
-          onclick={saveFolders}>Save folders</button
+        {#if folderError}<p role="alert" class="notice error">{folderError}</p>{/if}
+        <button class="button" disabled={busy} onclick={() => (importing = false)}>Discard</button
+        ><button class="button" disabled={!isDesktop || busy} onclick={() => saveFolders()}
+          >Save folders</button
         ><button
           class="button primary"
-          disabled={!isDesktop || !gameSources.some((s) => s.root.trim()) || busy}
-          onclick={() => scan()}><Database size={16} />Import scores</button
+          disabled={!isDesktop ||
+            !draftSources.some((s) => s.root.trim()) ||
+            busy ||
+            queue?.running}
+          onclick={() => saveFolders(true)}><Database size={16} />Import scores</button
         >
       </div>
     </dialog>
@@ -1969,6 +2440,29 @@
           <div><span>PP if FC</span><strong class="pink">{number(selected.fcPp, 1)}</strong></div>
           <div><span>Accuracy</span><strong>{number(selected.accuracy, 2)}%</strong></div>
         </div>
+        <div class="setting-actions">
+          {#if isPinned(selected)}
+            <button
+              class="button small"
+              onclick={() => {
+                if (!selected) return;
+                filters.player = playerKey(selected);
+                filters.mode = String(selected.mode);
+                markPlayer();
+                selected = null;
+                section = 'retry';
+              }}><Check size={15} />Pinned · Open retry list</button
+            >
+          {:else}
+            <button
+              class="button small"
+              onclick={() => {
+                if (selected) retryLists = pinRetry(retryLists, selected, sample);
+              }}><Target size={15} />Add to retry list</button
+            >
+          {/if}
+        </div>
+        <Attempts {scores} score={selected} onOpen={(score) => (selected = score)} />
         {#if songMessage}<p role="status">{songMessage}</p>{/if}
         {#if exportFeedback?.id === selected.id}<p role="status">{exportFeedback.text}</p>{/if}
         <dl class="score-facts">
@@ -1980,8 +2474,10 @@
           <dd>{selected.nGeki ?? 0} / {selected.nKatu ?? 0}</dd>
           <dt>Raw score</dt>
           <dd>{number(selected.rawScore)}</dd>
-          <dt>Played</dt>
-          <dd>{new Date(selected.date).toLocaleString()}</dd>
+          <dt>Played (UTC)</dt>
+          <dd>{new Date(selected.date).toLocaleString(undefined, { timeZone: 'UTC' })} UTC</dd>
+          <dt>Estimated FC gain per play</dt>
+          <dd>{gainLabel(selected)} pp</dd>
           <dt>Status</dt>
           <dd>{selected.status}</dd>
           <dt>Ruleset</dt>

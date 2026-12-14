@@ -1,3 +1,15 @@
+# Rust maintenance review — 0.9.0
+
+The download queue now saves one active batch and its exact map revisions in SQLite. The migration keeps retryable jobs at the last known destination. A legacy queue with unknown player scope is labeled in the interface. The application identifier, calculator dependencies and user library location are unchanged.
+
+- `own-slice-over-vec` and `proj-pub-crate-internal` keep validation and queue helpers local to the crate or module. Paths are borrowed where possible. The folder list is consumed when it is normalized and saved.
+- `err-result-over-panic`, `err-question-mark`, `err-no-unwrap-prod` and `err-context-chain` keep path, database and export problems recoverable through the existing Tauri string error boundary. Invalid folder edits leave saved settings intact.
+- `async-spawn-blocking` keeps the native save dialog and file write together on a blocking worker. A second asynchronous filesystem dispatch would add an unnecessary round trip here.
+- `test-descriptive-names`, `test-arrange-act-assert`, `test-no-tautological` and `test-cfg-test-module` guide the restart, legacy migration and invalid-database tests. The folder validation test uses a scoped in-memory database and no filesystem writes. The concurrent mirror fixture explicitly restores blocking reads on accepted Windows sockets.
+- Cargo metadata and release profiles retain their existing desktop settings. This release changes the application version and adds no dependency, crates.io publication or compiler tuning.
+
+The default offline Rust test run with desktop features disabled passed 49 tests. Two live mirror checks and one manual benchmark are opt-in. Desktop Clippy, formatting, and the Windows release build cover the desktop commands. UI checks exercise the CSV request through a test adapter. The native save picker and real user accounts require separate manual coverage.
+
 # Rust maintenance review — 0.8.4
 
 Reviewed the calculation worker and cache projection, replay lookup/export, map indexing, Windows FFI wrappers, and Cargo configuration. Kept the calculator engines, formulas, cache keys, database schema, installation identifier, and dependency versions unchanged.

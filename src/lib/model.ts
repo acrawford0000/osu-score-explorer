@@ -60,10 +60,13 @@ export type Library = {
 };
 export type GameSource = { kind: 'stable' | 'lazer'; root: string; songs: string | null };
 export type PlayerAccount = { id: number; name: string; aliases: string[] };
+export function playerKey(score: Score): string {
+  return score.playerId && score.playerId > 1
+    ? `id:${score.playerId}`
+    : `name:${score.player.trim().toLowerCase()}`;
+}
 export function matchesPlayer(score: Score, filter: string): boolean {
-  if (filter.startsWith('id:')) return score.playerId === Number(filter.slice(3));
-  if (filter.startsWith('name:'))
-    return !score.playerId && score.player.trim().toLowerCase() === filter.slice(5);
+  if (filter.startsWith('id:') || filter.startsWith('name:')) return playerKey(score) === filter;
   const name = filter.trim().toLowerCase();
   return [score.player, ...(score.playerAliases || [])].some(
     (v) => v.trim().toLowerCase() === name,
@@ -80,8 +83,7 @@ export function playerChoices(
   >();
   for (const s of scores) {
     const account = s.playerId && s.playerId > 1 ? known.get(s.playerId) : undefined;
-    const key =
-      s.playerId && s.playerId > 1 ? `id:${s.playerId}` : `name:${s.player.trim().toLowerCase()}`;
+    const key = playerKey(s);
     let c = choices.get(key);
     if (!c) {
       c = { value: key, label: account?.name || s.player, names: [], date: s.date };
@@ -124,6 +126,15 @@ export type Filters = {
   maxStars: number | null;
   maxMisses: number | null;
   mod: string;
+  modMatch: 'exact' | 'contains' | 'exclude';
+  excludedMods: string[];
+  ascending: boolean;
+  bestPerMap: boolean;
+  hideCleared: '' | 'same' | 'any';
+  minPp: number | null;
+  maxPp: number | null;
+  minAccuracy: number | null;
+  maxAccuracy: number | null;
   from: string;
   to: string;
   includeStable: boolean;
@@ -140,13 +151,22 @@ export const defaultFilters: Filters = {
   maxStars: null,
   maxMisses: null,
   mod: '',
+  modMatch: 'exact',
+  excludedMods: [],
+  ascending: false,
+  bestPerMap: false,
+  hideCleared: '',
+  minPp: null,
+  maxPp: null,
+  minAccuracy: null,
+  maxAccuracy: null,
   from: '',
   to: '',
   includeStable: true,
   includeLazer: true,
   maxNon300: null,
 };
-export const scoreMods = (score: Score) => score.modsDisplay || modLabel(score.mods);
+
 export function hitBreakdown(s: Score): { text: string; label: string } {
   const counts =
     s.mode === 3
@@ -176,30 +196,135 @@ export function non300(s: Score): number {
       ? s.n100 + s.misses
       : s.n100 + s.n50 + s.misses + (s.mode === 3 ? (s.nKatu ?? 0) : 0);
 }
-export function modLabel(bits: number): string {
-  const names: string[] = [];
-  for (const [bit, name] of [
-    [1, 'NF'],
-    [2, 'EZ'],
-    [8, 'HD'],
-    [16, 'HR'],
-    [32, 'SD'],
-    [64, 'DT'],
-    [128, 'RX'],
-    [256, 'HT'],
-    [512, 'NC'],
-    [1024, 'FL'],
-    [4096, 'SO'],
-    [16384, 'PF'],
-    [536870912, 'V2'],
-  ] as const) {
-    if (bits & bit && !(bit === 64 && bits & 512) && !(bit === 32 && bits & 16384))
-      names.push(name);
+// Stable uses a bitset. NC implies DT and PF implies SD in the file format.
+const flags = [
+  'NF',
+  'EZ',
+  'TD',
+  'HD',
+  'HR',
+  'SD',
+  'DT',
+  'RX',
+  'HT',
+  'NC',
+  'FL',
+  'AT',
+  'SO',
+  'AP',
+  'PF',
+  '4K',
+  '5K',
+  '6K',
+  '7K',
+  '8K',
+  'FI',
+  'RD',
+  'CN',
+  'TP',
+  '9K',
+  'CO',
+  '1K',
+  '3K',
+  '2K',
+  'V2',
+  'MR',
+];
+function stableMods(bits: number): string[] {
+  const names = flags.filter(
+    (_, i) => bits & (1 << i) && !(i === 6 && bits & 512) && !(i === 5 && bits & 16384),
+  );
+  if (bits >>> 31) names.push('??');
+  return names;
+}
+export function modLabel(bits: number) {
+  return stableMods(bits).join('') || 'NM';
+}
+const canonicalName = (s: string) => s.toUpperCase().replace(/^K([1-9])$/, '$1K');
+function ordered(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(ordered);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => [k, ordered(v)]),
+  );
+}
+const parsed = new WeakMap<Score, { names: string[]; key: string }>();
+function modsFor(s: Score) {
+  const cached = parsed.get(s);
+  if (cached) return cached;
+  let mods: [string, unknown][] = [];
+  if (s.modsJson) {
+    try {
+      const data = JSON.parse(s.modsJson);
+      mods = data.map((m: { acronym: string; settings?: unknown }) => [
+        canonicalName(m.acronym),
+        ordered(m.settings ?? {}),
+      ]);
+    } catch {
+      mods = [['??', s.modsJson]];
+    }
   }
-  return names.join('') || 'NM';
+  if (!mods.length) {
+    const labels =
+      s.modsDisplay && s.modsDisplay !== 'NM'
+        ? s.modsDisplay.match(/.{1,2}/g) || []
+        : stableMods(s.mods);
+    mods = labels.map((m) => [canonicalName(m), {}]);
+  }
+  const names = mods.map(([name]) => name);
+  const result = { names, key: JSON.stringify(mods.sort(([a], [b]) => a.localeCompare(b))) };
+  parsed.set(s, result);
+  return result;
+}
+export function scoreMods(s: Score) {
+  return modsFor(s).names.join('') || 'NM';
+}
+export function modNames(s: Score) {
+  return modsFor(s).names;
+}
+export function comparisonKey(s: Score, anyMods = false) {
+  const map = `${s.mode}:${s.mapHash.toLowerCase() || s.id}`;
+  return anyMods ? map : `${map}:${Number(!!s.gameplayLazer)}:${modsFor(s).key}`;
+}
+export function attemptKey(s: Score, anyMods = false) {
+  return JSON.stringify([playerKey(s), comparisonKey(s, anyMods)]);
+}
+export function fcGain(s: Score) {
+  return s.pp === null || s.fcPp === null ? null : s.fcPp - s.pp;
+}
+export function gainLabel(s: Score) {
+  const n = fcGain(s);
+  return n === null ? '—' : (n > 0 ? '+' : '') + n.toFixed(1);
+}
+function matchesMods(s: Score, f: Filters, want: string[]) {
+  const present = modNames(s);
+  if (f.excludedMods.some((m) => present.includes(m))) return false;
+  if (!f.mod) return true;
+  if (f.mod === 'NM') return f.modMatch === 'exclude' ? present.length > 0 : !present.length;
+  if (f.modMatch === 'exclude') return !want.some((m) => present.includes(m));
+  return (
+    (f.modMatch === 'contains' || present.length === want.length) &&
+    want.every((m) => present.includes(m))
+  );
+}
+function inRange(value: number | null, min: number | null, max: number | null) {
+  return (
+    (min == null && max == null) ||
+    (value !== null && (min == null || value >= min) && (max == null || value <= max))
+  );
 }
 export function filterScores(scores: Score[], f: Filters): Score[] {
   const terms = f.search.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+  const want = f.mod.match(/.{1,2}/g)?.map(canonicalName) ?? [];
+  const cleared = new Map<string, number>();
+  if (f.hideCleared)
+    for (const s of scores)
+      if (s.fc) {
+        const key = attemptKey(s, f.hideCleared === 'any');
+        cleared.set(key, Math.max(cleared.get(key) ?? -Infinity, Date.parse(s.date)));
+      }
   const selected = scores.filter((s) => {
     const sources = s.sources?.length ? s.sources : [s.source];
     if (!sources.some((source) => (source === 'stable' ? f.includeStable : f.includeLazer)))
@@ -212,7 +337,15 @@ export function filterScores(scores: Score[], f: Filters): Score[] {
     if (f.minStars > 0 && (s.stars === null || s.stars < f.minStars)) return false;
     if (f.maxStars != null && (s.stars === null || s.stars > f.maxStars)) return false;
     if (f.maxMisses !== null && (s.misses < 1 || s.misses > f.maxMisses)) return false;
-    if (f.mod && scoreMods(s) !== f.mod) return false;
+    if ((f.mod || f.excludedMods.length) && !matchesMods(s, f, want)) return false;
+    if (!inRange(s.pp, f.minPp, f.maxPp) || !inRange(s.accuracy, f.minAccuracy, f.maxAccuracy))
+      return false;
+    if (
+      f.hideCleared &&
+      !s.fc &&
+      (cleared.get(attemptKey(s, f.hideCleared === 'any')) ?? -Infinity) > Date.parse(s.date)
+    )
+      return false;
     if (f.maxNon300 !== null && (s.ss || non300(s) < 1 || non300(s) > f.maxNon300)) return false;
     if ((f.from && s.date.slice(0, 10) < f.from) || (f.to && s.date.slice(0, 10) > f.to))
       return false;
@@ -229,31 +362,64 @@ export function filterScores(scores: Score[], f: Filters): Score[] {
         s.combo < s.maxCombo)
     );
   });
-  const value = (s: Score): number | null =>
-    f.sort === 'fcPp'
-      ? s.fcPp
-      : f.sort === 'stars'
-        ? s.stars
-        : f.sort === 'accuracy'
-          ? s.accuracy
-          : f.sort === 'date'
-            ? Date.parse(s.date)
-            : f.sort === 'gain'
-              ? s.fcPp !== null && s.pp !== null
-                ? s.fcPp - s.pp
-                : null
-              : s.pp;
-  return selected.sort((a, b) => {
+  const value = (s: Score): number | null => {
+    switch (f.sort) {
+      case 'date':
+        return Date.parse(s.date);
+      case 'gain':
+        return fcGain(s);
+      case 'stars':
+      case 'accuracy':
+      case 'fcPp':
+        return s[f.sort];
+      default:
+        return s.pp;
+    }
+  };
+  const compare = (a: Score, b: Score, ascending: boolean) => {
     const x = value(a),
       y = value(b);
-    return x === null
-      ? y === null
-        ? b.date.localeCompare(a.date)
-        : 1
-      : y === null
-        ? -1
-        : y - x || b.date.localeCompare(a.date) || a.id.localeCompare(b.id);
-  });
+    if ((x === null) !== (y === null)) return x === null ? 1 : -1;
+    return (
+      ((x ?? 0) - (y ?? 0)) * (ascending ? 1 : -1) ||
+      b.date.localeCompare(a.date) ||
+      a.id.localeCompare(b.id)
+    );
+  };
+  let rows = selected;
+  if (f.bestPerMap) {
+    const best = new Map<string, Score>();
+    for (const s of selected) {
+      const key = attemptKey(s, true);
+      const current = best.get(key);
+      if (!current || compare(s, current, false) < 0) best.set(key, s);
+    }
+    rows = [...best.values()];
+  }
+  return rows.sort((a, b) => compare(a, b, f.ascending));
+}
+export type Metric = 'stars' | 'pp' | 'accuracy';
+export type Drill = { period: string; metric: Metric; unique: boolean };
+function periodRows(rows: Score[], metric: Metric, unique: boolean) {
+  if (!unique) return rows;
+  const best = new Map<string, Score>();
+  for (const row of rows) {
+    const key = attemptKey(row);
+    const previous = best.get(key);
+    if (!previous || (row[metric] ?? -Infinity) > (previous[metric] ?? -Infinity))
+      best.set(key, row);
+  }
+  return [...best.values()];
+}
+export function resultsFor(scores: Score[], filters: Filters, drill?: Drill | null) {
+  const rows = filterScores(scores, filters);
+  if (!drill) return rows;
+  const { period, metric, unique } = drill;
+  return periodRows(
+    rows.filter((s) => s.date.startsWith(period)),
+    metric,
+    unique,
+  ).filter((s) => Number.isFinite(s[metric]));
 }
 export type TrendPoint = { period: string; value: number | null; count: number; missing: number };
 export function trends(
@@ -276,17 +442,7 @@ export function trends(
   const points: TrendPoint[] = [];
   while (cursor.toISOString().slice(0, bucket === 'year' ? 4 : 7) <= end) {
     const period = cursor.toISOString().slice(0, bucket === 'year' ? 4 : 7);
-    let rows = groups.get(period) || [];
-    if (unique) {
-      const best = new Map<string, Score>();
-      for (const row of rows) {
-        const key = `${row.mapHash}:${row.modsJson || row.mods}:${row.mode}`;
-        const previous = best.get(key);
-        if (!previous || (row[metric] ?? -Infinity) > (previous[metric] ?? -Infinity))
-          best.set(key, row);
-      }
-      rows = [...best.values()];
-    }
+    const rows = periodRows(groups.get(period) ?? [], metric, unique);
     const vals = rows
       .map((s) => s[metric])
       .filter((n): n is number => n !== null && Number.isFinite(n));

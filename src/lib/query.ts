@@ -1,4 +1,4 @@
-import { filterScores, trends, type Filters, type Score, type TrendPoint } from './model';
+import { resultsFor, type Drill, trends, type Filters, type Score, type TrendPoint } from './model';
 
 export type Query = {
   requestId: number;
@@ -9,6 +9,7 @@ export type Query = {
   bucket: 'month' | 'year';
   unique: boolean;
   progression: boolean;
+  drill?: Drill | null;
 };
 export type QueryResult = {
   requestId: number;
@@ -20,7 +21,7 @@ export type QueryResult = {
   points: TrendPoint[];
 };
 export function queryLibrary(scores: Score[], query: Query): QueryResult {
-  const filtered = filterScores(scores, query.filters);
+  const filtered = resultsFor(scores, query.filters, query.drill);
   return {
     requestId: query.requestId,
     total: filtered.length,

@@ -4,6 +4,7 @@ export const audioTrack = async (id: string) => {
   return path ? convertFileSrc(path) : null;
 };
 import type { Library, GameSource } from './model';
+export const saveCsv = (csv: string) => invoke<boolean>('export_scores_csv', { csv });
 export const saveSources = (sources: GameSource[]) =>
   invoke<GameSource[]>('save_sources', { sources });
 export const isDesktop = '__TAURI_INTERNALS__' in window;
@@ -40,11 +41,18 @@ export const forgetApiConnection = () => invoke<ApiConnection>('forget_api_conne
 export const checkOnlineReplay = (id: string) =>
   invoke<OnlineReplayStatus>('check_online_replay', { id });
 
-export type DownloadOptions = {
+export type DownloadOptions =
+  | { action: 'resume' }
+  | { action: 'new' | 'automatic'; songs: string; player: string | null; playerLabel?: string };
+export type DownloadBatch = {
   songs: string;
   player: string | null;
+  playerLabel: string | null;
+  legacy: boolean;
+  resumable: boolean;
 };
 export type DownloadStatus = {
+  batch?: DownloadBatch | null;
   activeDownloads?: number;
   downloadedSets?: number;
   running: boolean;

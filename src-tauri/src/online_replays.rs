@@ -175,6 +175,7 @@ impl Service {
     pub fn connect(&self, credentials: Credentials) -> Result<(), String> {
         self.connect_committing(credentials, |_| Ok(()))
     }
+    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn credentials(&self) -> Result<Option<Credentials>, String> {
         Ok(self
             .auth

@@ -123,8 +123,10 @@ mod desktop {
             .map(|c| c.client_id.clone())
             .unwrap_or_default();
         options.client_secret = credentials.map(|c| c.client_secret).unwrap_or_default();
-        if !std::path::Path::new(&options.songs).is_absolute()
-            || !std::path::Path::new(&options.songs).is_dir()
+        if options
+            .new_destination()
+            .map(std::path::Path::new)
+            .is_some_and(|path| !path.is_absolute() || !path.is_dir())
         {
             return Err("Choose an existing Songs folder first".into());
         }
@@ -171,13 +173,47 @@ mod desktop {
         }
     }
     #[tauri::command]
+    async fn export_scores_csv(app: tauri::AppHandle, csv: String) -> Result<bool, String> {
+        use tauri_plugin_dialog::DialogExt;
+
+        tauri::async_runtime::spawn_blocking(move || {
+            let Some(file) = app
+                .dialog()
+                .file()
+                .add_filter("CSV spreadsheet", &["csv"])
+                .set_file_name(format!(
+                    "osu-scores-{}.csv",
+                    chrono::Utc::now().date_naive()
+                ))
+                .blocking_save_file()
+            else {
+                return Ok(false);
+            };
+            let path = file
+                .into_path()
+                .map_err(|err| format!("cannot use this destination ({err})"))?;
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+            {
+                return Err("choose a file with a .csv extension".into());
+            }
+            std::fs::write(&path, csv)
+                .map_err(|err| format!("cannot save {} ({err})", path.display()))?;
+            Ok(true)
+        })
+        .await
+        .map_err(|err| format!("CSV export interrupted ({err})"))?
+    }
+
+    #[tauri::command]
     async fn save_sources(
         sources: Vec<crate::sources::GameSource>,
         state: State<'_, Store>,
     ) -> Result<Vec<crate::sources::GameSource>, String> {
         let path = state.path.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            crate::sources::save(&library::db(&path)?, sources)
+            crate::sources::save_edits(&library::db(&path)?, sources)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -397,6 +433,7 @@ mod desktop {
                 check_online_replay,
                 export_replay,
                 save_sources,
+                export_scores_csv,
                 audio_track,
                 start_downloads,
                 download_status,

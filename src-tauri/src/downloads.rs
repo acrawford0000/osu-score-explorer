@@ -1,8 +1,5 @@
 //! Persistent missing-map recovery with concurrent downloads and one installation writer.
-use crate::{
-    library::{self, Score},
-    sources,
-};
+use crate::{library::Score, sources};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -20,16 +17,52 @@ use std::{
 const MAX_ARCHIVE: u64 = 300 * 1024 * 1024;
 #[cfg(test)]
 use std::{collections::HashMap, io::Write};
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Options {
+pub struct Selection {
     pub songs: String,
     pub player: Option<String>,
-    #[serde(default)]
+    pub player_label: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub enum Request {
+    New(Selection),
+    Automatic(Selection),
+    Resume,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Options {
+    #[serde(flatten)]
+    pub request: Request,
+    #[serde(skip)]
     pub client_id: String,
-    #[serde(default)]
+    #[serde(skip)]
     pub client_secret: String,
 }
+
+impl Options {
+    pub fn new_destination(&self) -> Option<&str> {
+        match &self.request {
+            Request::New(selection) | Request::Automatic(selection) => Some(&selection.songs),
+            Request::Resume => None,
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchInfo {
+    songs: String,
+    player: Option<String>,
+    player_label: Option<String>,
+    legacy: bool,
+    resumable: bool,
+}
+
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
@@ -47,6 +80,7 @@ pub struct Status {
     pub downloaded_sets: usize,
     pub updates: Vec<Score>,
     pub issues: Vec<String>,
+    pub batch: Option<BatchInfo>,
 }
 #[derive(Default)]
 pub struct Controller {
@@ -56,18 +90,10 @@ pub struct Controller {
 }
 impl Controller {
     pub fn restore(&self, path: &Path) {
-        let Ok(c) = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        else {
-            return;
-        };
-        if let Some(root) = sources::value(&c, "download_songs")
-            && totals(&c, Path::new(&root), self, None).is_ok()
-        {
+        if let Err(error) = saved_batch::restore(path, self) {
             self.change(|s| {
-                if s.pending > 0 {
-                    s.phase = "paused".into();
-                    s.message = "Saved download queue ready to resume.".into();
-                }
+                s.phase = "error".into();
+                s.message = format!("Could not restore the download batch: {error}");
             });
         }
     }
@@ -90,7 +116,15 @@ impl Controller {
     }
 }
 pub fn schema(c: &Connection) -> Result<(), String> {
-    c.execute_batch("CREATE TABLE IF NOT EXISTS map_ids(hash TEXT PRIMARY KEY,beatmap_id INTEGER NOT NULL,set_id INTEGER NOT NULL,origin TEXT NOT NULL); CREATE INDEX IF NOT EXISTS map_ids_set ON map_ids(set_id); CREATE TABLE IF NOT EXISTS download_jobs(hash TEXT NOT NULL,target TEXT NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',PRIMARY KEY(hash,target)); CREATE TABLE IF NOT EXISTS download_installs(target TEXT NOT NULL,set_id INTEGER NOT NULL,path TEXT NOT NULL,PRIMARY KEY(target,set_id));").map_err(|e|e.to_string())
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS map_ids(hash TEXT PRIMARY KEY,beatmap_id INTEGER NOT NULL,set_id INTEGER NOT NULL,origin TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS map_ids_set ON map_ids(set_id);
+         CREATE TABLE IF NOT EXISTS download_jobs(hash TEXT NOT NULL,target TEXT NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',PRIMARY KEY(hash,target));
+         CREATE TABLE IF NOT EXISTS download_installs(target TEXT NOT NULL,set_id INTEGER NOT NULL,path TEXT NOT NULL,PRIMARY KEY(target,set_id));
+         CREATE TABLE IF NOT EXISTS download_batch(id INTEGER PRIMARY KEY CHECK(id=1),target TEXT NOT NULL,player TEXT,player_label TEXT,legacy INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS download_batch_maps(hash TEXT PRIMARY KEY);",
+    )
+    .map_err(|e| e.to_string())
 }
 fn valid_hash(h: &str) -> bool {
     h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit())
@@ -98,7 +132,7 @@ fn valid_hash(h: &str) -> bool {
 fn catalogs(c: &mut Connection) -> Result<(), String> {
     for source in sources::list(c)?.into_iter().filter(|s| s.kind == "stable") {
         let path = Path::new(&source.root).join("osu!.db");
-        let Ok(stamp) = library::stamp(&path) else {
+        let Ok(stamp) = crate::library::stamp(&path) else {
             continue;
         };
         let key = format!(
@@ -111,7 +145,7 @@ fn catalogs(c: &mut Connection) -> Result<(), String> {
         let Ok(list) = osu_db::Listing::from_file(&path) else {
             continue;
         };
-        if library::stamp(&path).ok().as_deref() != Some(&stamp) {
+        if crate::library::stamp(&path).ok().as_deref() != Some(&stamp) {
             return Err(
                 "A beatmap catalog changed while being read; retry after copying finishes".into(),
             );
@@ -142,110 +176,6 @@ fn catalogs(c: &mut Connection) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
     }
-    Ok(())
-}
-fn target(path: &str) -> Result<PathBuf, String> {
-    let p = Path::new(path);
-    if !p.is_absolute() || !p.is_dir() {
-        return Err("Choose an existing Songs folder before downloading beatmaps".into());
-    }
-    p.canonicalize().map_err(|e| e.to_string())
-}
-fn prepare(
-    path: &Path,
-    options: &Options,
-) -> Result<(Connection, PathBuf, HashSet<String>), String> {
-    let root = target(&options.songs)?;
-    let mut c = library::db(path)?;
-    catalogs(&mut c)?;
-    let mut roots: Vec<String> = sources::value(&c, "download_roots")
-        .and_then(|v| serde_json::from_str(&v).ok())
-        .unwrap_or_default();
-    let target_name = root.to_string_lossy().to_string();
-    if !roots.contains(&target_name) {
-        roots.push(target_name);
-    }
-    c.execute(
-        "INSERT OR REPLACE INTO metadata VALUES('download_roots',?1)",
-        [serde_json::to_string(&roots).unwrap()],
-    )
-    .map_err(|e| e.to_string())?;
-    // A separate media library survives source changes without inventing a scores.db.
-    c.execute(
-        "INSERT OR REPLACE INTO metadata VALUES('download_songs',?1)",
-        [root.to_string_lossy()],
-    )
-    .map_err(|e| e.to_string())?;
-    let l = library::load(path)?;
-    let mut hashes = HashSet::new();
-    for s in l.scores {
-        if options
-            .player
-            .as_ref()
-            .filter(|v| !v.is_empty())
-            .is_some_and(|p| !crate::players::matches(&s, p))
-        {
-            continue;
-        }
-        if valid_hash(&s.map_hash) {
-            hashes.insert(s.map_hash.to_ascii_lowercase());
-        }
-    }
-    let tx = c.transaction().map_err(|e| e.to_string())?;
-    for hash in &hashes {
-        let available = crate::maps::cached(&tx, hash)?
-            .iter()
-            .any(|m| crate::maps::safe_file(Path::new(&m.root), Path::new(&m.path)).is_some());
-        if available {
-            tx.execute(
-                "DELETE FROM download_jobs WHERE hash=?1 AND target=?2",
-                params![hash, root.to_string_lossy()],
-            )
-            .map_err(|e| e.to_string())?;
-            continue;
-        }
-        tx.execute("INSERT INTO download_jobs(hash,target,state) VALUES(?1,?2,'pending') ON CONFLICT(hash,target) DO UPDATE SET state=CASE WHEN download_jobs.state IN ('needs_api','failed','working') THEN 'pending' ELSE download_jobs.state END,error=CASE WHEN download_jobs.state IN ('needs_api','failed','working') THEN '' ELSE download_jobs.error END",params![hash,root.to_string_lossy()]).map_err(|e|e.to_string())?;
-    }
-    tx.commit().map_err(|e| e.to_string())?;
-    Ok((c, root, hashes))
-}
-fn totals(
-    c: &Connection,
-    root: &Path,
-    ctl: &Controller,
-    selected: Option<&HashSet<String>>,
-) -> Result<(), String> {
-    let mut total = 0;
-    let mut pending = 0;
-    let mut completed = 0;
-    let mut unavailable = 0;
-    let mut q = c
-        .prepare("SELECT hash,state FROM download_jobs WHERE target=?1")
-        .map_err(|e| e.to_string())?;
-    for row in q
-        .query_map([root.to_string_lossy()], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })
-        .map_err(|e| e.to_string())?
-    {
-        let (hash, state) = row.map_err(|e| e.to_string())?;
-        if selected.is_some_and(|hashes| !hashes.contains(&hash)) {
-            continue;
-        }
-        let n = 1;
-        total += n;
-        match state.as_str() {
-            "pending" | "working" => pending += n,
-            "installed" => completed += n,
-            _ => unavailable += n,
-        }
-    }
-    ctl.change(|s| {
-        s.total = total;
-        s.pending = pending;
-        s.completed = completed;
-        s.unavailable = unavailable;
-    });
     Ok(())
 }
 fn job(c: &Connection, root: &Path, hash: &str, state: &str, error: &str) -> Result<(), String> {
@@ -565,30 +495,18 @@ fn run_http(
         s.message = "Finding missing maps and reading beatmap IDs…".into();
         s.issues.clear();
     });
-    let (c, root, selected) = prepare(path, &options)?;
-    let mut c = c;
-    let jobs: Vec<String> = {
-        let mut q = c
-            .prepare(
-                "SELECT hash FROM download_jobs WHERE target=?1 AND state='pending' ORDER BY hash",
-            )
-            .map_err(|e| e.to_string())?;
-        q.query_map([root.to_string_lossy()], |r| r.get(0))
-            .map_err(|e| e.to_string())?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?
+    let Some((mut c, root)) = prepare(path, &options, &ctl)? else {
+        return Ok(());
     };
+    let jobs = pending_jobs(&c, &root)?;
     let scratch = path.parent().unwrap().join("beatmap-downloads");
     fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
     let mut attempts: HashMap<i64, Result<Vec<PathBuf>, String>> = HashMap::new();
     for hash in jobs {
-        if !selected.contains(&hash) {
-            continue;
-        }
         if ctl.pause.load(Ordering::Acquire) {
             break;
         }
-        totals(&c, &root, &ctl, Some(&selected))?;
+        totals(&c, &root, &ctl)?;
         let already = crate::maps::cached(&c, &hash)?
             .iter()
             .any(|m| crate::maps::safe_file(Path::new(&m.root), Path::new(&m.path)).is_some());
@@ -735,7 +653,7 @@ fn run_http(
             }
         }
     }
-    totals(&c, &root, &ctl, Some(&selected))?;
+    totals(&c, &root, &ctl)?;
     ctl.change(|s| {
         s.running = false;
         s.phase = if ctl.pause.load(Ordering::Acquire) {
@@ -773,6 +691,9 @@ pub fn finish(ctl: &Controller, result: Result<(), String>) {
 
 #[path = "download_queue.rs"]
 mod queue;
+#[path = "download_batch.rs"]
+mod saved_batch;
+use saved_batch::{pending_jobs, prepare, totals};
 #[cfg(test)]
 #[path = "downloads_tests.rs"]
 pub(crate) mod tests;

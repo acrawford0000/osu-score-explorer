@@ -1,27 +1,63 @@
 // Development-only integration fixture. No game files or real exports are used.
 import { demoScores } from '../src/lib/demo';
 import { defaultFilters } from '../src/lib/model';
+import type { DownloadBatch, DownloadOptions } from '../src/lib/backend';
 const reusedIdentity = new URLSearchParams(location.search).get('identity') === 'reused';
-const scores = Array.from({ length: 320 }, (_, batch) =>
-  demoScores().map((s) => ({
-    ...s,
-    id: `${batch}:${s.id}`,
-    hasArtwork: false,
+// A declining player with two old targets. Keep dates relative so this demo
+// continues to exercise the 30-day and 120-day ranges.
+function retryFixture() {
+  const make = (i: number, stars: number, days: number) => ({
+    ...demoScores()[i % 8],
+    id: `practice-${i}`,
+    mapHash: `revision-${i}`,
+    date: new Date(Date.now() - days * 86400000).toISOString(),
+    stars,
+    accuracy: 98,
+    misses: 0,
+    fc: true,
+    mods: 0,
+    combo: 1200,
+    pp: 100,
+    fcPp: 100,
+    status: 'Ready',
     legacyOnlineId: '7',
-  })),
-)
-  .flat()
-  .map((s, i) =>
-    reusedIdentity
-      ? {
-          ...s,
-          player: i % 3 === 0 ? 'Current Name' : 'Old Name',
-          playerId: i % 3 === 0 ? 42 : 99,
-          playerAliases: [i % 3 === 0 ? 'Current Name' : 'Old Name'],
-          date: i % 3 === 1 ? '2018-06-01T00:00:00Z' : s.date,
-        }
-      : s,
-  );
+  });
+  return [
+    ...Array.from({ length: 22 }, (_, i) => make(i, 6.7, 60 + i)),
+    ...[4, 4.2, 4.4, 4.5, 4.7, 4.8].map((stars, i) => make(30 + i, stars, i + 1)),
+    ...[4.6, 6.8].map((stars, i) => ({
+      ...make(40 + i, stars, 0),
+      title: i ? 'Former peak' : 'Comfortable favorite',
+      date: '2020-05-10T02:00:00Z',
+      misses: 1,
+      fc: false,
+      combo: 1130,
+      fcPp: 125,
+    })),
+  ];
+}
+const scores = new URLSearchParams(location.search).has('retry')
+  ? retryFixture()
+  : Array.from({ length: 320 }, (_, batch) =>
+      demoScores().map((s) => ({
+        ...s,
+        id: `${batch}:${s.id}`,
+        hasArtwork: false,
+        legacyOnlineId: '7',
+      })),
+    )
+      .flat()
+      .map((s, i) =>
+        reusedIdentity
+          ? {
+              ...s,
+              player: i % 3 === 0 ? 'Current Name' : 'Old Name',
+              playerId: i % 3 === 0 ? 42 : 99,
+              playerAliases: [i % 3 === 0 ? 'Current Name' : 'Old Name'],
+              date: i % 3 === 1 ? '2018-06-01T00:00:00Z' : s.date,
+            }
+          : s,
+      );
 localStorage.setItem(
   'sx-filters',
   JSON.stringify({ ...defaultFilters, player: reusedIdentity ? 'Current Name' : 'Sample player' }),
@@ -33,9 +69,20 @@ const exportedReplays = new Set<string>();
 let calculator = 'lazer';
 let calculationOffset = 0;
 const queuedCalculations = new URLSearchParams(location.search).get('calculations') === 'queued';
-const holdDownloads = new URLSearchParams(location.search).get('downloads') === 'active';
-let downloadStep = holdDownloads ? 0 : -1;
-let downloadPaused = false;
+const downloadFixture = new URLSearchParams(location.search).get('downloads');
+const holdDownloads = downloadFixture === 'active';
+let downloadPaused = downloadFixture === 'paused';
+let downloadStep = holdDownloads || downloadPaused ? 0 : -1;
+let downloadBatch: DownloadBatch | null =
+  downloadStep >= 0
+    ? {
+        songs: 'C:\\Games\\Paused Songs',
+        player: 'name:sample player',
+        playerLabel: 'Sample player',
+        resumable: true,
+        legacy: false,
+      }
+    : null;
 let sources = [
   { kind: 'stable', root: 'C:\\Games\\osu!', songs: null },
   { kind: 'lazer', root: 'C:\\Games\\osu-lazer', songs: null },
@@ -154,6 +201,7 @@ Object.assign(window, {
         if (downloadStep >= 0 && !downloadPaused && !holdDownloads) downloadStep++;
         const done = downloadStep >= 5;
         return {
+          batch: downloadBatch && { ...downloadBatch, resumable: !done },
           running: downloadStep >= 0 && !done && !downloadPaused,
           phase: downloadPaused
             ? 'paused'
@@ -186,9 +234,23 @@ Object.assign(window, {
         };
       }
       if (command === 'start_downloads') {
-        downloadStep = 0;
+        const options = args.options as DownloadOptions;
+        if (options.action === 'resume') {
+          if (!downloadBatch) throw new Error('There is no saved download batch to resume');
+          events.push('download queue resumed');
+        } else {
+          if (options.action === 'automatic' && downloadBatch && downloadStep < 5) return;
+          downloadBatch = {
+            songs: options.songs,
+            player: options.player,
+            playerLabel: options.playerLabel ?? null,
+            resumable: true,
+            legacy: false,
+          };
+          downloadStep = 0;
+          events.push('download queue started');
+        }
         downloadPaused = false;
-        events.push('download queue started');
         report();
         return;
       }
@@ -228,6 +290,16 @@ Object.assign(window, {
           nativeLazerScores: 0,
           gameSources: sources,
         };
+      if (command === 'export_scores_csv') {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(
+          new Blob([String(args.csv)], { type: 'text/csv;charset=utf-8' }),
+        );
+        a.download = 'osu-scores.csv';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+        return true;
+      }
       if (command === 'save_sources') {
         sources = args.sources as typeof sources;
         events.push(`saved ${sources.length} folders`);

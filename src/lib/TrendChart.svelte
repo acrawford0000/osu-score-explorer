@@ -1,6 +1,10 @@
 <script lang="ts">
   import type { TrendPoint } from './model';
-  let { points, unit }: { points: TrendPoint[]; unit: string } = $props();
+  let {
+    points,
+    unit,
+    onOpen,
+  }: { onOpen: (period: string) => void; points: TrendPoint[]; unit: string } = $props();
   let active = $state<number | null>(null);
   const width = 1000,
     height = 280;
@@ -54,11 +58,12 @@
         onpointerenter={() => (active = i)}
         onfocus={() => (active = i)}
         onblur={() => (active = null)}
-        onclick={() => (active = i)}
+        aria-disabled={!p.count}
+        onclick={() => p.count && onOpen(p.period)}
         onkeydown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            active = i;
+            if (p.count) onOpen(p.period);
           }
         }}
       >

@@ -51,6 +51,51 @@ pub fn list(c: &Connection) -> Result<Vec<GameSource>, String> {
     }
     Ok(sources)
 }
+// Only validate explicit edits. An offline drive must not prevent another source
+// from being rescanned or make its existing history disappear.
+#[cfg(any(feature = "desktop", test))]
+pub(crate) fn save_edits(
+    c: &Connection,
+    sources: Vec<GameSource>,
+) -> Result<Vec<GameSource>, String> {
+    let mut seen = std::collections::HashSet::new();
+    for (index, source) in sources.iter().enumerate() {
+        let folder = index + 1;
+        let root = Path::new(source.root.trim());
+        let file = match source.kind.as_str() {
+            "stable" => "scores.db",
+            "lazer" => "client.realm",
+            _ => return Err(format!("folder {folder} has an unknown client")),
+        };
+        if !root.is_absolute() {
+            return Err(format!(
+                "choose an absolute folder for entry {folder} containing {file}"
+            ));
+        }
+        let db = root.join(file);
+        let metadata = std::fs::File::open(&db)
+            .and_then(|f| f.metadata())
+            .map_err(|err| format!("cannot read {} in folder {folder} ({err})", db.display()))?;
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Err(format!("folder {folder} needs a nonempty {file} file"));
+        }
+        if !seen.insert(key(&source.kind, root)) {
+            return Err(format!(
+                "folder {folder} repeats another {} library",
+                source.kind
+            ));
+        }
+        if source.kind == "stable"
+            && let Some(path) = source.songs.as_deref().filter(|p| !p.trim().is_empty())
+            && !Path::new(path).is_dir()
+        {
+            return Err(format!(
+                "cannot find the custom Songs directory for folder {folder}"
+            ));
+        }
+    }
+    save(c, sources)
+}
 pub fn save(c: &Connection, sources: Vec<GameSource>) -> Result<Vec<GameSource>, String> {
     let mut normalized: Vec<GameSource> = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -175,5 +220,26 @@ mod tests {
             list(&c).unwrap().is_empty(),
             "removed paths must not reappear from old settings"
         );
+    }
+    #[test]
+    fn invalid_database_edits_preserve_previous_folders() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE metadata(key TEXT PRIMARY KEY, data TEXT)")
+            .unwrap();
+        let root = std::env::current_dir()
+            .unwrap()
+            .join("missing-score-explorer-fixture");
+        remember(&db, "stable", &root, None).unwrap();
+        for (kind, expected) in [("stable", "scores.db"), ("lazer", "client.realm")] {
+            let draft = GameSource {
+                kind: kind.into(),
+                root: root.join("new").display().to_string(),
+                songs: None,
+            };
+            let error = save_edits(&db, vec![draft]).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            assert_eq!(list(&db).unwrap()[0].root, root.display().to_string());
+        }
+        assert!(save_edits(&db, vec![]).unwrap().is_empty());
     }
 }

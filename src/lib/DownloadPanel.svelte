@@ -22,20 +22,26 @@
     disabled: boolean;
     desktop: boolean;
     choose: () => void;
-    start: () => void;
+    start: (action: 'new' | 'resume') => void;
     pause: () => void;
   } = $props();
+  let batch = $derived(status?.batch);
+  let confirming = $state(false);
+  let blocked = $derived(!desktop || disabled || !!status?.running);
+  let savedDestination = $derived(
+    batch?.songs.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, ''),
+  );
 </script>
 
 <details class="download-options">
-  <summary>Missing beatmaps</summary>
+  <summary>Missing beatmaps{batch?.resumable ? ' · saved batch' : ''}</summary>
   <label class="download-toggle"
     ><input type="checkbox" bind:checked={automatic} />Automatically download missing beatmaps after
     import · no video</label
   >
   <p class="muted">
-    For {player || 'all players'}. Downloads include music and artwork. Scores and PP update as each
-    mapset finishes.
+    New batches use scores for {player || 'all players'}. Downloads include music and artwork.
+    Scores and PP update as each mapset finishes.
   </p>
   <p class="muted">
     PP requires the exact version played. A mirror may only have a newer revision; those scores stay
@@ -80,15 +86,58 @@
     }}>Connect API</a
   >
 
+  {#if batch}
+    <p class="muted">
+      {status?.running ? 'Current batch' : batch.resumable ? 'Saved batch' : 'Last batch'}
+      · {batch.legacy
+        ? 'Older queue with unknown player selection'
+        : batch.playerLabel || batch.player || 'All players'}
+      · <span style="overflow-wrap: anywhere">{savedDestination}</span>
+    </p>
+    {#if batch.legacy && batch.resumable}
+      <p class="muted">Resuming this older queue can include maps for multiple players.</p>
+    {/if}
+    {#if automatic && batch.resumable && !status?.running}
+      <p class="muted">Automatic downloads wait while a saved batch can be resumed.</p>
+    {/if}
+  {/if}
+
   <div class="setting-actions">
-    <button
-      class="button"
-      disabled={!desktop || disabled || status?.running || !songs.trim()}
-      onclick={start}
-      >{status?.phase === 'paused' ? 'Resume downloads' : 'Download missing beatmaps'}</button
-    >
-    {#if status?.running}<button class="button" onclick={pause}>Pause downloads</button>{/if}
+    {#if status?.running}
+      <button class="button" onclick={pause}>Pause downloads</button>
+    {:else if batch?.resumable}
+      <button class="button" disabled={blocked} onclick={() => start('resume')}
+        >Resume saved batch</button
+      >
+      <button
+        class="button"
+        disabled={blocked || !songs.trim()}
+        aria-expanded={confirming}
+        onclick={() => (confirming = !confirming)}>Start new batch…</button
+      >
+    {:else}
+      <button class="button" disabled={blocked || !songs.trim()} onclick={() => start('new')}
+        >Download missing beatmaps</button
+      >
+    {/if}
   </div>
+  {#if batch?.resumable && confirming && !status?.running}
+    <p>
+      Start a batch for {player || 'all players'} in {songs}? This replaces the saved batch and
+      keeps maps already installed.
+    </p>
+    <div class="setting-actions">
+      <button
+        class="button"
+        disabled={blocked || !songs.trim()}
+        onclick={() => {
+          confirming = false;
+          start('new');
+        }}>Replace saved batch</button
+      >
+      <button class="button" onclick={() => (confirming = false)}>Keep saved batch</button>
+    </div>
+  {/if}
   {#if status?.message}<p role="status">{status.message}</p>{/if}
   {#if status?.running || status?.downloadedSets}<p class="muted">
       {status?.activeDownloads ?? 0} / 3 downloads active · {status?.downloadedSets ?? 0} downloaded ·

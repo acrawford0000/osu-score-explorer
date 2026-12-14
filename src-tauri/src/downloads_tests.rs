@@ -1,4 +1,5 @@
 use super::*;
+use crate::library;
 use std::{io::Cursor, net::TcpListener};
 
 pub(crate) fn fixture(label: &str) -> (PathBuf, PathBuf, PathBuf) {
@@ -34,8 +35,11 @@ pub(crate) fn score(c: &Connection, id: &str, hash: &str, player: &str) {
 }
 fn options(songs: &Path) -> Options {
     Options {
-        songs: songs.to_string_lossy().into(),
-        player: Some("Friend".into()),
+        request: Request::New(Selection {
+            songs: songs.to_string_lossy().into(),
+            player: Some("Friend".into()),
+            player_label: Some("Friend".into()),
+        }),
         client_id: String::new(),
         client_secret: String::new(),
     }
@@ -294,8 +298,15 @@ fn missing_credentials_and_pause_preserve_pending_jobs_for_resume() {
         .unwrap();
     assert_eq!(state, "needs_api");
     ctl.pause.store(true, Ordering::Release);
-    let (_, _, _) = prepare(&cache, &o).unwrap();
-    run(&cache, o, ctl.clone()).unwrap();
+    run(
+        &cache,
+        Options {
+            request: Request::Resume,
+            ..o
+        },
+        ctl.clone(),
+    )
+    .unwrap();
     assert_eq!(ctl.status().phase, "paused");
     let state: String = c
         .query_row("SELECT state FROM download_jobs", [], |r| r.get(0))
@@ -307,6 +318,148 @@ fn missing_credentials_and_pause_preserve_pending_jobs_for_resume() {
             .to_string_lossy()
             .starts_with(".score-explorer")
     }));
+    drop(c);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn paused_batch_resumes_original_revisions_and_destination_after_restart() {
+    let (root, songs, path) = fixture("restart");
+    let different_songs = root.join("Other Songs");
+    fs::create_dir(&different_songs).unwrap();
+    let c = library::db(&path).unwrap();
+    let original = map("Original attempt");
+    let hash = format!("{:x}", md5::compute(&original));
+    let friend = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let newer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    score(&c, "original", &hash, "Friend");
+    score(&c, "someone-else", friend, "Other player");
+    c.execute("INSERT INTO map_ids VALUES(?1,10,5,'catalog')", [&hash])
+        .unwrap();
+    let canonical_songs = songs.canonicalize().unwrap();
+    c.execute(
+        "INSERT INTO download_jobs(hash,target,state) VALUES(?1,?2,'pending')",
+        params![friend, canonical_songs.to_string_lossy()],
+    )
+    .unwrap();
+
+    let initial = Arc::new(Controller::default());
+    initial.pause();
+    let start: Options = serde_json::from_value(serde_json::json!({
+        "action": "new",
+        "songs": songs,
+        "player": "Friend",
+        "playerLabel": "Friend",
+    }))
+    .unwrap();
+    run(&path, start, initial.clone()).unwrap();
+    assert_eq!(initial.status().pending, 1);
+    drop(initial);
+    c.execute("DELETE FROM scores WHERE id='original'", [])
+        .unwrap();
+    score(&c, "later-import", newer, "Friend");
+
+    let resumed = Arc::new(Controller::default());
+    resumed.restore(&path);
+    let status = resumed.status();
+    let saved = status.batch.unwrap();
+    assert_eq!(status.phase, "paused");
+    assert_eq!(status.pending, 1);
+    assert_eq!(saved.player_label.as_deref(), Some("Friend"));
+    assert_eq!(Path::new(&saved.songs), canonical_songs);
+    assert!(saved.resumable);
+
+    let automatic = Options {
+        request: Request::Automatic(Selection {
+            songs: different_songs.to_string_lossy().into_owned(),
+            player: Some("Other player".into()),
+            player_label: Some("Other player".into()),
+        }),
+        client_id: String::new(),
+        client_secret: String::new(),
+    };
+    run(&path, automatic, resumed.clone()).unwrap();
+    assert_eq!(
+        resumed.status().batch.unwrap().player.as_deref(),
+        Some("Friend")
+    );
+
+    let zipped = archive(&[("original.osu", &original)]);
+    let (base, requests, server) = server(vec![(200, "", zipped)]);
+    let mirrors = vec![osu_downloader::Mirror::custom(format!("{base}/{{id}}")).unwrap()];
+    let resume: Options =
+        serde_json::from_value(serde_json::json!({ "action": "resume" })).unwrap();
+    queue::run_with(&path, resume, resumed.clone(), mirrors).unwrap();
+    server.join().unwrap();
+
+    assert_eq!(resumed.status().completed, 1);
+    assert_eq!(resumed.status().pending, 0);
+    assert_eq!(resumed.status().total, 1);
+    assert!(requests.lock().unwrap()[0].starts_with("GET /5 "));
+    assert_eq!(
+        fs::read(songs.join("5 Score Explorer/original.osu")).unwrap(),
+        original
+    );
+    assert!(fs::read_dir(different_songs).unwrap().next().is_none());
+    let other_state: String = c
+        .query_row(
+            "SELECT state FROM download_jobs WHERE hash=?1",
+            [friend],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(other_state, "pending");
+    drop(c);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn older_queue_preserves_retryable_jobs_at_its_last_destination() {
+    let (root, songs, path) = fixture("legacy");
+    let c = library::db(&path).unwrap();
+    let destination = songs.canonicalize().unwrap().to_string_lossy().into_owned();
+    let pending = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let interrupted = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let unrelated = "cccccccccccccccccccccccccccccccc";
+    c.execute_batch("DROP TABLE download_batch_maps; DROP TABLE download_batch;")
+        .unwrap();
+    c.execute(
+        "INSERT INTO metadata VALUES('download_songs',?1)",
+        [&destination],
+    )
+    .unwrap();
+    for (hash, target, state) in [
+        (pending, destination.as_str(), "pending"),
+        (interrupted, destination.as_str(), "working"),
+        (unrelated, "a different Songs folder", "pending"),
+    ] {
+        c.execute(
+            "INSERT INTO download_jobs(hash,target,state) VALUES(?1,?2,?3)",
+            params![hash, target, state],
+        )
+        .unwrap();
+    }
+    drop(c);
+    drop(library::db(&path).unwrap());
+
+    let ctl = Controller::default();
+    ctl.restore(&path);
+    let status = ctl.status();
+    let batch = status.batch.unwrap();
+    assert_eq!(status.pending, 2);
+    assert_eq!(status.phase, "paused");
+    assert_eq!(batch.songs, destination);
+    assert!(batch.legacy);
+    assert!(batch.player.is_none());
+
+    let opts: Options = serde_json::from_value(serde_json::json!({
+        "action": "resume",
+        "clientSecret": "from payload",
+    }))
+    .unwrap();
+    assert!(opts.client_secret.is_empty());
+    let (c, songs) = prepare(&path, &opts, &ctl).unwrap().unwrap();
+    assert_eq!(pending_jobs(&c, &songs).unwrap(), [pending, interrupted]);
     drop(c);
     fs::remove_dir_all(root).unwrap();
 }
@@ -488,10 +641,23 @@ fn provided_downloader_runs_three_downloads_concurrently_with_one_score_writer()
             let active = active.clone();
             let peak = peak.clone();
             let bodies = bodies.clone();
-            children.push(std::thread::spawn(move||{
-                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();let mut request=Vec::new();let mut buf=[0;4096];while !request.windows(4).any(|w|w==b"\r\n\r\n"){let n=socket.read(&mut buf).unwrap();if n==0{break;}request.extend_from_slice(&buf[..n]);}
-                let text=String::from_utf8_lossy(&request);let url=text.split_whitespace().nth(1).unwrap();let id=url.trim_start_matches('/').split('?').next().unwrap().parse::<i32>().unwrap();
-                let n=active.fetch_add(1,Ordering::AcqRel)+1;peak.fetch_max(n,Ordering::AcqRel);std::thread::sleep(Duration::from_secs(1));let body=&bodies[&id];write!(socket,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"{id}.osz\"\r\nConnection: close\r\n\r\n",body.len()).unwrap();socket.write_all(body).unwrap();active.fetch_sub(1,Ordering::AcqRel);
+            // Windows can propagate the listener's nonblocking mode to accepted sockets.
+            socket.set_nonblocking(false).unwrap();
+            children.push(std::thread::spawn(move || {
+                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut request=Vec::new();
+                let mut buf=[0;4096];
+                while !request.windows(4).any(|w|w==b"\r\n\r\n"){
+                    let n=socket.read(&mut buf).unwrap();
+                    if n==0{break;}
+                    request.extend_from_slice(&buf[..n]);
+                }
+                let text=String::from_utf8_lossy(&request);
+                let url=text.split_whitespace().nth(1).unwrap();let id=url.trim_start_matches('/').split('?').next().unwrap().parse::<i32>().unwrap();
+                let n=active.fetch_add(1,Ordering::AcqRel)+1;peak.fetch_max(n,Ordering::AcqRel);std::thread::sleep(Duration::from_secs(1));let body=&bodies[&id];
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Disposition: attachment; filename=\"{id}.osz\"\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+socket.write_all(body).unwrap();
+active.fetch_sub(1,Ordering::AcqRel);
             }));
         }
         for c in children {
