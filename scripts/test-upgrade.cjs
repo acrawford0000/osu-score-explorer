@@ -87,7 +87,7 @@ async function seed(page, gameSource) {
   await page.getByRole('button', { name: 'Toggle light or dark theme' }).click();
   await page.getByRole('textbox', { name: 'Search scores', exact: true }).fill(fixture.search);
   await page.getByRole('button', { name: 'Save search', exact: true }).click();
-  await page.getByRole('textbox', { name: 'Search name' }).fill(fixture.savedSearch);
+  await page.getByLabel('Search name', { exact: true }).fill(fixture.savedSearch);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await verifyPreferences(page);
   await page.evaluate(() => localStorage.setItem('sx-update-mode', 'manual'));
