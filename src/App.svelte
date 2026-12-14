@@ -25,6 +25,7 @@
     Info,
     Download,
   } from '@lucide/svelte';
+  import AppUpdates from './lib/AppUpdates.svelte';
   import RetryList from './lib/RetryList.svelte';
   import { retryScope, readRetryLists, writeRetryLists, pinRetry } from './lib/retry';
   import Attempts from './lib/Attempts.svelte';
@@ -45,6 +46,7 @@
     attemptKey,
     modNames,
     gainLabel,
+    displaySongName,
     type Drill,
     scoreMods,
     hitBreakdown,
@@ -157,12 +159,22 @@
   function exportAll() {
     if (!worker || searching || exportingCsv) return;
     exportingCsv = true;
-    worker.postMessage({ type: 'export', filters: $state.snapshot(effective), drill });
+    worker.postMessage({
+      type: 'export',
+      filters: $state.snapshot(effective),
+      drill,
+      preferRomanized,
+    });
   }
   function markPlayer() {
     if (!sample) localStorage.setItem('sx-player-selected', 'yes');
   }
   let theme = $state(localStorage.getItem('sx-theme') || 'dark');
+  let preferRomanized = $state(read<boolean>('sx-romanize-japanese', true) !== false);
+  const songTitle = (score: Score) =>
+    displaySongName(score.title, score.titleRomanized, preferRomanized);
+  const songArtist = (score: Score) =>
+    displaySongName(score.artist, score.artistRomanized, preferRomanized);
   let scores = $state.raw<Score[]>([]),
     sample = $state(false),
     library = $state.raw<Library | null>(null);
@@ -277,9 +289,10 @@
     return i === undefined ? undefined : scores[i];
   }
   let patchedScores: Score[] | null = null;
-  function applyUpdates(updates: Score[]) {
-    if (sample || !updates.length) return;
-    const patches = new Map(updates.map((s) => [s.id, s]));
+  function applyUpdates(downloaded: Score[], calculated: Score[]) {
+    if (sample || (!downloaded.length && !calculated.length)) return;
+    const metadata = new Map(downloaded.map((s) => [s.id, s]));
+    const patches = new Map([...downloaded, ...calculated].map((s) => [s.id, s]));
     const changed: Score[] = [];
     const next = scores.slice();
     for (const [id, patch] of patches) {
@@ -289,22 +302,21 @@
       const sameEngine =
         !patch.calculationVersion ||
         patch.calculationVersion.startsWith('lazer-2026') === (calculator === 'lazer');
-      const updated = !sameEngine
-        ? {
-            ...s,
-            title: patch.title,
-            artist: patch.artist,
-            difficulty: patch.difficulty,
-            mapper: patch.mapper,
-            hasArtwork: patch.hasArtwork,
-          }
-        : {
-            ...s,
-            ...patch,
-            sources: s.sources,
-            playerAliases: s.playerAliases,
-            playerId: s.playerId,
-          };
+      const map = metadata.get(id) ?? s;
+      const updated = {
+        ...s,
+        ...(sameEngine ? patch : {}),
+        title: map.title,
+        artist: map.artist,
+        titleRomanized: map.titleRomanized ?? s.titleRomanized,
+        artistRomanized: map.artistRomanized ?? s.artistRomanized,
+        difficulty: map.difficulty,
+        mapper: map.mapper,
+        hasArtwork: map.hasArtwork,
+        sources: s.sources,
+        playerAliases: s.playerAliases,
+        playerId: s.playerId,
+      };
       changed.push(updated);
       next[i] = updated;
     }
@@ -343,7 +355,7 @@
         queue = status;
         calculationProgress = calculations;
         if (calculations.updates.length >= 1000) delay = 240;
-        applyUpdates([...status.updates, ...(calculator === 'lazer' ? calculations.updates : [])]);
+        applyUpdates(status.updates, calculator === 'lazer' ? calculations.updates : []);
       } catch {
         /* An older preview may not expose a queue yet. */
       }
@@ -765,7 +777,14 @@
         songMessage = 'No installed audio found for this map. Rescan after adding its beatmap.';
         return;
       }
-      track = { id: score.id, url, title: score.title, artist: score.artist };
+      track = {
+        id: score.id,
+        url,
+        title: score.title,
+        artist: score.artist,
+        titleRomanized: score.titleRomanized,
+        artistRomanized: score.artistRomanized,
+      };
       songMessage = '';
       selected = null;
     } catch (e) {
@@ -1179,7 +1198,7 @@
         onclick={() => preset(p.id)}><p.icon size={16} />{p.label}</button
       >{/each}
     <div class="sidebar-spacer"></div>
-    <MusicPlayer {track} />
+    <MusicPlayer {track} {preferRomanized} />
     <div class="local-note">
       <span class="status-dot"></span>{sample
         ? 'Sample library'
@@ -1231,6 +1250,24 @@
       </div>
     </header>
     <div class="content">
+      {#if section === 'settings'}
+        <div class="page-heading">
+          <div>
+            <div class="eyebrow">MAKE YOURSELF AT HOME</div>
+            <h1>Library & settings<span class="pink-dot">.</span></h1>
+            <p>Local data, remembered preferences, and transparent calculations.</p>
+          </div>
+        </div>
+      {/if}
+      {#if isDesktop}
+        <AppUpdates
+          settings={section === 'settings'}
+          configure={() => {
+            section = 'settings';
+            window.scrollTo(0, 0);
+          }}
+        />
+      {/if}
       {#if retryError}<p role="alert">
           Retry changes could not be saved. Check local storage before closing the app.
         </p>{/if}
@@ -1378,6 +1415,7 @@
             player={filters.player}
             mode={filters.mode}
             {sample}
+            {preferRomanized}
             bind:lists={retryLists}
             onOpen={(score) => (selected = score)}
           />
@@ -1387,6 +1425,7 @@
             {players}
             player={filters.player}
             mode={filters.mode}
+            {preferRomanized}
             onOpen={(score) => (selected = score)}
           />
         {/if}
@@ -1739,8 +1778,8 @@
                       ><span class="mod-badge">{scoreMods(score)}</span>
                     </div>
                     <div class="card-map">
-                      <span>{score.artist || 'Unknown artist'}</span>
-                      <h3>{score.title}</h3>
+                      <span>{songArtist(score) || 'Unknown artist'}</span>
+                      <h3>{songTitle(score)}</h3>
                       <p>{score.difficulty}</p>
                     </div>
                   </div>
@@ -1792,7 +1831,7 @@
                       title={replayIds.has(score.id)
                         ? 'Export local replay (.osr)'
                         : 'Download online replay (.osr)'}
-                      aria-label={`Export replay for ${score.title}`}
+                      aria-label={`Export replay for ${songTitle(score)}`}
                       onclick={() => downloadReplay(score)}
                       ><Download size={13} />{exporting === score.id
                         ? 'Saving…'
@@ -1844,7 +1883,7 @@
               { label: 'Date UTC' },
             ]}
             rows={copyScores.map((s) => [
-              `${s.artist} — ${s.title} [${s.difficulty}]${s.fc ? ' · FC' : ''}`,
+              `${songArtist(s)} — ${songTitle(s)} [${s.difficulty}]${s.fc ? ' · FC' : ''}`,
               s.player,
               (s.sources?.length ? s.sources : [s.source]).join('+'),
               scoreMods(s),
@@ -1879,11 +1918,11 @@
                             ? [...marked, score.id]
                             : marked.filter((id) => id !== score.id))}
                         value={score.id}
-                        aria-label={`Select ${score.title} by ${score.player} on ${score.date}`}
+                        aria-label={`Select ${songTitle(score)} by ${score.player} on ${score.date}`}
                       /></td
                     ><td
                       ><button class="table-map" onclick={() => (selected = score)}
-                        ><strong>{score.artist} — {score.title}</strong><span
+                        ><strong>{songArtist(score)} — {songTitle(score)}</strong><span
                           >{score.difficulty}{score.fc ? ' · FC' : ''}</span
                         ></button
                       ></td
@@ -2077,13 +2116,6 @@
             </table>
           </div>{/if}
       {:else}
-        <div class="page-heading">
-          <div>
-            <div class="eyebrow">MAKE YOURSELF AT HOME</div>
-            <h1>Library & settings<span class="pink-dot">.</span></h1>
-            <p>Local data, remembered preferences, and transparent calculations.</p>
-          </div>
-        </div>
         <div class="settings-grid">
           <section class="settings-panel">
             <FolderOpen size={22} />
@@ -2184,6 +2216,17 @@
             <p>
               Theme, filters, sort order, and card/table preference are remembered on this device.
             </p>
+            <label class="download-toggle">
+              <input
+                type="checkbox"
+                checked={preferRomanized}
+                onchange={(event) => {
+                  preferRomanized = event.currentTarget.checked;
+                  localStorage.setItem('sx-romanize-japanese', JSON.stringify(preferRomanized));
+                }}
+              />
+              Romanize Japanese song titles and artist names
+            </label>
             <div class="theme-grid">
               {#each themes as choice (choice.id)}<button
                   class:chosen={theme === choice.id}
@@ -2523,8 +2566,8 @@
           onclick={() => (selected = null)}><X size={20} /></button
         >
         <div class="detail-title">
-          <span class="eyebrow">{selected.artist}</span>
-          <h2 id="score-title">{selected.title}</h2>
+          <span class="eyebrow">{songArtist(selected)}</span>
+          <h2 id="score-title">{songTitle(selected)}</h2>
           <p>{selected.difficulty} · mapped by {selected.mapper || 'unknown'}</p>
         </div>
       </div>

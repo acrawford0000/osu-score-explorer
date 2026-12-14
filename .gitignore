@@ -13,6 +13,9 @@ src-tauri/release-runtime/
 *.realm*
 preview*.jpg
 *.exe
+# Signing secrets live outside the checkout.
+*.key
+*.dpapi
 # Notes from the private local-library investigation, not public project documentation.
 docs/lazer-storage-and-deduplication.md
 docs/all-mode-calculations.md

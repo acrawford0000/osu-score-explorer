@@ -226,6 +226,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Controller {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn is_running(&self) -> bool {
+        lock(&self.state).status.running
+    }
+
     pub fn status(&self) -> Status {
         let mut state = lock(&self.state);
         let count = state.updates.len().min(1000);

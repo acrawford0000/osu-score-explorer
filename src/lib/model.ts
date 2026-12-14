@@ -10,6 +10,8 @@ export type Score = {
   mode: number;
   title: string;
   artist: string;
+  titleRomanized?: string;
+  artistRomanized?: string;
   difficulty: string;
   mapper: string;
   mods: number;
@@ -37,6 +39,30 @@ export type Score = {
   modsJson?: string;
   gameplayLazer?: boolean;
 };
+
+export function displaySongName(
+  original: string,
+  romanized: string | undefined,
+  preferRomanized: boolean,
+) {
+  if ((preferRomanized || !original.trim()) && romanized?.trim()) return romanized;
+  return original;
+}
+
+export function scoreSearchText(score: Score): string {
+  return [
+    score.artist,
+    score.title,
+    score.artistRomanized,
+    score.titleRomanized,
+    score.difficulty,
+    score.mapper,
+    score.mapHash,
+  ]
+    .join(' ')
+    .toLocaleLowerCase();
+}
+
 export type Library = {
   playerAccounts?: PlayerAccount[];
   calculator?: string;
@@ -330,10 +356,11 @@ export function filterScores(scores: Score[], f: Filters): Score[] {
     if (!sources.some((source) => (source === 'stable' ? f.includeStable : f.includeLazer)))
       return false;
     if (f.mode !== '' && s.mode !== Number(f.mode)) return false;
-    const haystack =
-      `${s.artist} ${s.title} ${s.difficulty} ${s.mapper} ${s.mapHash}`.toLocaleLowerCase();
-    if (!terms.every((t) => haystack.includes(t)) || (f.player && !matchesPlayer(s, f.player)))
-      return false;
+    if (f.player && !matchesPlayer(s, f.player)) return false;
+    if (terms.length) {
+      const haystack = scoreSearchText(s);
+      if (!terms.every((term) => haystack.includes(term))) return false;
+    }
     if (f.minStars > 0 && (s.stars === null || s.stars < f.minStars)) return false;
     if (f.maxStars != null && (s.stars === null || s.stars > f.maxStars)) return false;
     if (f.maxMisses !== null && (s.misses < 1 || s.misses > f.maxMisses)) return false;

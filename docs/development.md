@@ -34,6 +34,22 @@ The separate release configuration packages a per-user NSIS setup executable wit
 
 A portable package contains `Score Explorer.exe`, the complete `Score Explorer.runtime` directory, and license notices. Keep the runtime directory beside the executable after extraction. Portable users need WebView2 installed. Publish checksums with the Windows assets and verify both the setup archive and the standalone runtime before publishing.
 
+### Signed release checklist
+
+Keep the app identifier, product name, publisher, current-user installation mode and executable name stable. The Windows installer and portable ZIP use separate bundle markers. The update path also checks the registered install location, so a portable copy alongside an installation cannot launch NSIS.
+
+Use PowerShell 7 on the release machine. Keep the encrypted Tauri private key outside the repository, together with its matching public key and a Windows user-protected password file. The default directory is `$HOME/.tauri/score-explorer`. Keep a separate secure backup of the key and its **recoverable password**. The DPAPI file alone cannot recover the password on a different computer or account. Losing the signing key would require existing users to run setup manually again.
+
+After building, supply a short plain-text release summary and a fresh output folder outside the checkout.
+
+```powershell
+./scripts/package-windows.ps1 -OutputDirectory "$HOME/Downloads/ScoreExplorer-release" -NotesFile "$HOME/Downloads/changes.txt"
+```
+
+The packaging script signs the NSIS binary with its version, prepares the portable ZIP and builds `latest.json` and SHA-256 checksums. This updater signature is separate from Windows Authenticode. Attach the setup, detached signature, ZIP, manifest and checksums to a draft named `v<version>`. Publish as the latest stable release only after verifying all files. Future releases need the same manifest filename and the same key.
+
+The [Windows upgrade workflow](../.github/workflows/upgrade.yml) exercises 0.10.0 in an isolated user profile. Its full matrix expects a test-only `bootstrap.exe` built from the updater source using an additional Tauri config containing `{"version":"0.10.1"}`. Push the test revision to `verify-upgrade/windows` after attaching the bootstrap to the draft. The test checks the original release hash and a custom folder, drives the WebView, checks the registered installation, tests both restart choices and tampers with a separate staged copy. Remove the bootstrap before publishing. Manual workflow dispatch repeats the direct upgrade against published assets. Update the pinned versions and fixture names when advancing the baseline.
+
 ## Checks
 
 ```powershell

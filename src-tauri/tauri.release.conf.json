@@ -3,7 +3,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "licenseFile": "../LICENSE",
+    "licenseFile": "release-runtime/INSTALL.txt",
     "resources": { "release-runtime/": "Score Explorer.runtime/" },
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper" },

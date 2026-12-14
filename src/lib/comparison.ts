@@ -1,4 +1,11 @@
-import { attemptKey, comparisonKey, playerKey, scoreMods, type Score } from './model';
+import {
+  attemptKey,
+  comparisonKey,
+  playerKey,
+  scoreMods,
+  scoreSearchText,
+  type Score,
+} from './model';
 
 export type Metric = 'pp' | 'accuracy';
 export type CompareRow = { key: string; a?: Score; b?: Score };
@@ -91,13 +98,11 @@ export function pageComparison(
   rows: CompareRow[],
   options: { search: string; includeUnmatched: boolean; page: number; size: number },
 ): ComparePage {
-  const terms = options.search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const terms = options.search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const matches = (score?: Score): boolean => {
     if (!score) return false;
     if (!terms.length) return true;
-    const text = [score.title, score.artist, score.difficulty, score.mapper, score.mapHash]
-      .join(' ')
-      .toLowerCase();
+    const text = scoreSearchText(score);
     return terms.every((term) => text.includes(term));
   };
   let shared = 0;

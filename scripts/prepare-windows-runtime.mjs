@@ -48,6 +48,12 @@ await fs.cp(path.join(source, 'node_modules'), path.join(stage, 'node_modules'),
   },
 });
 await fs.writeFile(path.join(stage, 'NODE-LICENSE.txt'), nodeLicense);
+await fs.writeFile(
+  path.join(stage, 'INSTALL.txt'),
+  'Score Explorer updates\r\n\r\n' +
+    'Automatic updates check GitHub Releases while the app is open and download signed updates on unmetered connections. Choose Automatic, Notify only or Manual in Library & settings. You decide when to install.\r\n\r\n' +
+    (await fs.readFile(path.join(root, 'LICENSE'), 'utf8')),
+);
 for (const name of ['LICENSE', 'THIRD_PARTY_NOTICES.md'])
   await fs.copyFile(path.join(root, name), path.join(stage, name));
 await fs.cp(path.join(root, 'licenses'), path.join(stage, 'licenses'), { recursive: true });

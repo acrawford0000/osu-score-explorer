@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { ArrowDown, ArrowUp, Check, Plus, X } from '@lucide/svelte';
-  import { gainLabel, attemptKey, scoreMods, type Score } from './model';
+  import { displaySongName, gainLabel, attemptKey, scoreMods, type Score } from './model';
+  import { formatMetric } from './comparison';
   import {
     emptyRetryList,
     pinRetry,
@@ -19,6 +20,7 @@
     player,
     mode,
     sample,
+    preferRomanized,
     lists = $bindable(),
     onOpen,
   }: {
@@ -26,11 +28,14 @@
     player: string;
     mode: string;
     sample: boolean;
+    preferRomanized: boolean;
     lists: RetryLists;
     onOpen: (score: Score) => void;
   } = $props();
 
   let scope = $derived(retryScope(player, mode, sample));
+  const songTitle = (song: Pick<Score, 'title' | 'titleRomanized'>) =>
+    displaySongName(song.title, song.titleRomanized, preferRomanized);
   let list = $derived(lists[scope] ?? emptyRetryList);
   let report = $state.raw<RetryReport | null>(null);
   let reportScope = $state('');
@@ -141,7 +146,7 @@
 
   function add(score: Score) {
     lists = pinRetry(lists, score, sample);
-    feedback = 'Added ' + score.title + '.';
+    feedback = 'Added ' + songTitle(score) + '.';
   }
 
   function remove(pin: RetryPin, index: number) {
@@ -155,7 +160,7 @@
         return { ...current, pins };
       },
     };
-    feedback = 'Removed ' + pin.title + '.';
+    feedback = 'Removed ' + songTitle(pin) + '.';
   }
 
   function dismiss(score: Score) {
@@ -165,7 +170,7 @@
       scope,
       apply: (current) => ({ ...current, dismissed: current.dismissed.filter((id) => id !== key) }),
     };
-    feedback = 'Dismissed ' + score.title + '.';
+    feedback = 'Dismissed ' + songTitle(score) + '.';
   }
 
   function undoChange() {
@@ -179,7 +184,7 @@
     const pins = list.pins.slice();
     [pins[index], pins[index + offset]] = [pins[index + offset], pins[index]];
     changeList({ ...list, pins });
-    feedback = 'Moved ' + pins[index + offset].title + (offset < 0 ? ' up.' : ' down.');
+    feedback = 'Moved ' + songTitle(pins[index + offset]) + (offset < 0 ? ' up.' : ' down.');
   }
 
   function dateLabel(date: string): string {
@@ -267,13 +272,19 @@
               {@const score = item.score}
               <li class="retry-row">
                 <div class="retry-copy">
-                  <button class="retry-title" onclick={() => onOpen(score)}>{score.title}</button>
+                  <button class="retry-title" onclick={() => onOpen(score)}
+                    >{songTitle(score)}</button
+                  >
                   <p>{score.difficulty} · {scoreMods(score)} · {difficultyLabel(score.stars!)}</p>
                   <p>
-                    {dateLabel(score.date)} UTC · {score.accuracy?.toFixed(
-                      2,
-                    )}%{#if score.pp !== null && score.fcPp !== null}
-                      · {gainLabel(score)} pp if FC (est.){/if}
+                    {dateLabel(score.date)} UTC · {formatMetric(score.accuracy, 2, '%')}
+                  </p>
+                  <p>
+                    Original play <strong>{formatMetric(score.pp, 1, ' pp')}</strong>
+                    · FC estimate <strong>{formatMetric(score.fcPp, 1, ' pp')}</strong>
+                    {#if Number.isFinite(score.pp) && Number.isFinite(score.fcPp)}
+                      ({gainLabel(score)} pp)
+                    {/if}
                   </p>
                   <p>
                     {score.misses
@@ -288,14 +299,14 @@
                   <button
                     class="button small"
                     onclick={() => add(score)}
-                    aria-label={'Add ' + score.title + ' to retry list'}
+                    aria-label={'Add ' + songTitle(score) + ' to retry list'}
                     ><Plus size={15} /> Add</button
                   >
                   <button
                     class="icon-button"
                     onclick={() => dismiss(score)}
                     title="Dismiss"
-                    aria-label={'Dismiss ' + score.title}><X size={16} /></button
+                    aria-label={'Dismiss ' + songTitle(score)}><X size={16} /></button
                   >
                 </div>
               </li>
@@ -342,17 +353,18 @@
             {@const status = pinsByKey.get(pin.key)}
             {@const target = status?.target}
             {@const clear = status?.fc}
+            {@const title = songTitle(target || pin)}
             <li class="retry-row pin-row">
               <div class="retry-copy">
                 {#if target}
-                  <button class="retry-title" onclick={() => onOpen(target)}>{target.title}</button>
+                  <button class="retry-title" onclick={() => onOpen(target)}>{title}</button>
                   <p>
                     {target.difficulty} · {scoreMods(target)}{target.stars === null
                       ? ''
                       : ' · ' + difficultyLabel(target.stars)}
                   </p>
                 {:else}
-                  <strong class="retry-title">{pin.title}</strong>
+                  <strong class="retry-title">{title}</strong>
                   <p>{pin.difficulty}{current ? ' · Score unavailable in this library' : ''}</p>
                 {/if}
                 {#if clear}<p class="retry-finish">
@@ -368,25 +380,25 @@
                   disabled={index === 0}
                   onclick={() => move(index, -1)}
                   title="Move up"
-                  aria-label={'Move ' + pin.title + ' up'}><ArrowUp size={16} /></button
+                  aria-label={'Move ' + title + ' up'}><ArrowUp size={16} /></button
                 >
                 <button
                   class="icon-button"
                   disabled={index === list.pins.length - 1}
                   onclick={() => move(index, 1)}
                   title="Move down"
-                  aria-label={'Move ' + pin.title + ' down'}><ArrowDown size={16} /></button
+                  aria-label={'Move ' + title + ' down'}><ArrowDown size={16} /></button
                 >
                 <button
                   class="icon-button"
                   onclick={() => remove(pin, index)}
                   title="Remove"
-                  aria-label={'Remove ' + pin.title + ' from retry list'}><X size={16} /></button
+                  aria-label={'Remove ' + title + ' from retry list'}><X size={16} /></button
                 >
               </div>
               <div class="pin-footer">
                 <input
-                  aria-label={'Note for ' + pin.title}
+                  aria-label={'Note for ' + title}
                   placeholder="Add a note"
                   maxlength={160}
                   value={pin.note}

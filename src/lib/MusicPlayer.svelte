@@ -9,8 +9,18 @@
     CornerDownLeft,
     GripHorizontal,
   } from '@lucide/svelte';
-  export type Track = { id: string; url: string; title: string; artist: string };
-  let { track }: { track: Track | null } = $props();
+  import { displaySongName, type Score } from './model';
+  export type Track = Pick<
+    Score,
+    'id' | 'title' | 'artist' | 'titleRomanized' | 'artistRomanized'
+  > & { url: string };
+  let { track, preferRomanized }: { track: Track | null; preferRomanized: boolean } = $props();
+  const title = $derived(
+    track ? displaySongName(track.title, track.titleRomanized, preferRomanized) : '',
+  );
+  const artist = $derived(
+    track ? displaySongName(track.artist, track.artistRomanized, preferRomanized) : '',
+  );
   let audio = $state<HTMLAudioElement>();
   let panel = $state<HTMLElement>();
   let playing = $state(false),
@@ -121,8 +131,8 @@
   <div class="track">
     <Music2 size={15} />
     <div>
-      <strong title={track?.title}>{track?.title || 'Your soundtrack'}</strong><span
-        >{track?.artist || 'Play a song from score details'}</span
+      <strong title={title || undefined}>{title || 'Your soundtrack'}</strong><span
+        >{artist || 'Play a song from score details'}</span
       >
     </div>
   </div>

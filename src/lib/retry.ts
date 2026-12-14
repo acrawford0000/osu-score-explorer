@@ -12,6 +12,7 @@ export type RetryPin = {
   key: string;
   scoreId: string;
   title: string;
+  titleRomanized?: string;
   difficulty: string;
   date: string;
   note: string;
@@ -88,6 +89,7 @@ export function pinRetry(lists: RetryLists, score: Score, sample: boolean): Retr
     key,
     scoreId: score.id,
     title: score.title,
+    titleRomanized: score.titleRomanized,
     difficulty: score.difficulty,
     date: score.date,
     note: '',

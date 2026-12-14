@@ -11,7 +11,7 @@ use std::{
 };
 
 pub const ENGINE: &str = "rosu-pp 4.0.1 / lazer / policy-1";
-const ADAPTER: &str = "realm-adapter-3";
+const ADAPTER: &str = "realm-adapter-4";
 fn same_inputs(saved: &str, current: &str) -> bool {
     let (Ok(mut old), Ok(mut new)) = (
         serde_json::from_str::<Value>(saved),
@@ -53,6 +53,10 @@ struct Row {
     artwork: Option<String>,
     title: String,
     artist: String,
+    #[serde(default)]
+    title_romanized: Option<String>,
+    #[serde(default)]
+    artist_romanized: Option<String>,
     difficulty: String,
     mapper: String,
     stats: HashMap<String, u32>,
@@ -393,6 +397,43 @@ pub(crate) fn scan_into(
             continue;
         }
         let id = format!("lazer:{}", row.id);
+        let map_hash = if row.map_hash.is_empty() {
+            &row.map_sha
+        } else {
+            &row.map_hash
+        };
+        let previous: Option<Score> = known
+            .get(&id)
+            .map(|json| serde_json::from_str(json))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let previous_names = previous
+            .as_ref()
+            .filter(|s| s.map_hash.eq_ignore_ascii_case(map_hash));
+        let local = session
+            .index
+            .as_ref()
+            .and_then(|index| index.maps.get(&map_hash.to_ascii_lowercase()))
+            .and_then(|maps| maps.first());
+        let title = crate::maps::nonblank(&row.title)
+            .filter(|name| *name != "Unmatched beatmap")
+            .or_else(|| local.and_then(|m| crate::maps::nonblank(&m.title)))
+            .or_else(|| previous_names.map(|s| s.title.as_str()))
+            .unwrap_or("Unmatched beatmap");
+        let artist = crate::maps::nonblank(&row.artist)
+            .or_else(|| local.and_then(|m| crate::maps::nonblank(&m.artist)))
+            .or_else(|| previous_names.map(|s| s.artist.as_str()))
+            .unwrap_or_default();
+        let title_romanized = row
+            .title_romanized
+            .as_deref()
+            .or_else(|| local.and_then(|m| m.title_romanized.as_deref()))
+            .or_else(|| previous_names.and_then(|s| s.title_romanized.as_deref()));
+        let artist_romanized = row
+            .artist_romanized
+            .as_deref()
+            .or_else(|| local.and_then(|m| m.artist_romanized.as_deref()))
+            .or_else(|| previous_names.and_then(|s| s.artist_romanized.as_deref()));
         let input = serde_json::to_string(&serde_json::json!([
             ADAPTER,
             ENGINE,
@@ -414,14 +455,11 @@ pub(crate) fn scan_into(
             .query_row([&input_key], |r| r.get(0))
             .optional()
             .map_err(|e| e.to_string())?;
+        let inputs_match = saved.as_deref().is_some_and(|old| same_inputs(old, &input));
         if !force
-            && known.contains_key(&id)
-            && saved.as_deref().is_some_and(|old| same_inputs(old, &input))
+            && inputs_match
+            && let Some(old) = previous.as_ref()
         {
-            if saved.as_deref() != Some(&input) {
-                inputs.push((input_key, input));
-            }
-            let mut old: Score = serde_json::from_str(&known[&id]).map_err(|e| e.to_string())?;
             let image =
                 safe_store_file(root, &row.artwork).map(|p| p.to_string_lossy().to_string());
             if let Some(image) = &image {
@@ -429,17 +467,22 @@ pub(crate) fn scan_into(
             }
             if old.player != row.player
                 || old.player_id != row.player_id
-                || old.title != row.title
-                || old.artist != row.artist
+                || old.title != title
+                || old.artist != artist
+                || old.title_romanized.as_deref() != title_romanized
+                || old.artist_romanized.as_deref() != artist_romanized
                 || old.difficulty != row.difficulty
                 || old.mapper != row.mapper
                 || old.solo_online_id != row.online_id
                 || old.has_artwork != image.is_some()
             {
+                let mut old = old.clone();
                 old.player = row.player.clone();
                 old.player_id = row.player_id;
-                old.title = row.title.clone();
-                old.artist = row.artist.clone();
+                old.title = title.into();
+                old.artist = artist.into();
+                old.title_romanized = title_romanized.map(String::from);
+                old.artist_romanized = artist_romanized.map(String::from);
                 old.difficulty = row.difficulty.clone();
                 old.mapper = row.mapper.clone();
                 old.solo_online_id = row.online_id.clone();
@@ -455,16 +498,14 @@ pub(crate) fn scan_into(
         let count = |key: &str| row.stats.get(key).copied().unwrap_or(0);
         let mut score = Score {
             id: id.clone(),
-            map_hash: if row.map_hash.is_empty() {
-                row.map_sha.clone()
-            } else {
-                row.map_hash.clone()
-            },
+            map_hash: map_hash.clone(),
             player: row.player.clone(),
             date: row.date.clone(),
             mode: row.mode,
-            title: row.title.clone(),
-            artist: row.artist.clone(),
+            title: title.into(),
+            artist: artist.into(),
+            title_romanized: title_romanized.map(String::from),
+            artist_romanized: artist_romanized.map(String::from),
             difficulty: row.difficulty.clone(),
             mapper: row.mapper.clone(),
             mods: mod_bits(&row.mods),
@@ -524,7 +565,11 @@ pub(crate) fn scan_into(
             artwork.push((id.clone(), image.clone()));
         }
         score.has_artwork = image.is_some();
-        inputs.push((input_key, input));
+        // The calculator cache keys use the stored JSON bytes. Keep an
+        // equivalent input unchanged when only the reader version changes.
+        if !inputs_match {
+            inputs.push((input_key, input));
+        }
         jobs.entry((&row.map_sha, &row.map_hash))
             .or_insert_with(Vec::new)
             .push((row, score, image));
@@ -989,7 +1034,11 @@ mod tests {
         let _ = fs::remove_file(&path);
         {
             let c = library::db(&path).unwrap();
-            for s in [score("stable:a", "stable"), score("lazer:b", "lazer")] {
+            let stable = score("stable:a", "stable");
+            let mut lazer = score("lazer:b", "lazer");
+            lazer.title = "曲".into();
+            lazer.title_romanized = Some("Fixture".into());
+            for s in [stable, lazer] {
                 c.execute(
                     "INSERT INTO scores VALUES(?1,?2,NULL)",
                     params![s.id, serde_json::to_string(&s).unwrap()],
@@ -1003,6 +1052,8 @@ mod tests {
         assert_eq!(l.scores.len(), 1);
         assert_eq!(l.merged_duplicates, 1);
         assert_eq!(l.scores[0].sources, vec!["lazer", "stable"]);
+        assert_eq!(l.scores[0].title, "曲");
+        assert_eq!(l.scores[0].title_romanized.as_deref(), Some("Fixture"));
         {
             let c = library::db(&path).unwrap();
             assert_eq!(

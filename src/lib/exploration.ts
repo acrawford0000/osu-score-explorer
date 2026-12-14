@@ -1,4 +1,11 @@
-import { defaultFilters, scoreMods, fcGain, type Filters, type Score } from './model';
+import {
+  defaultFilters,
+  displaySongName,
+  scoreMods,
+  fcGain,
+  type Filters,
+  type Score,
+} from './model';
 
 export function fullHistory(f: Filters): Filters {
   return {
@@ -87,7 +94,7 @@ function csvField(value: unknown) {
     typeof value === 'string' && /^[\s\u0000-\u001f]*[=+\-@]/.test(text) ? "'" + text : text;
   return '"' + safe.replaceAll('"', '""') + '"';
 }
-export function csv(rows: Score[]) {
+export function csv(rows: Score[], preferRomanized = true) {
   const lines = [
     'Player,Player ID,Source,Mode,Artist,Title,Difficulty,Mapper,Map hash,Mods,Mod settings,Gameplay,Stars,Accuracy %,Misses,Combo,FC,PP,PP if FC,Estimated FC PP gain per play,Played UTC,Score ID',
   ];
@@ -98,8 +105,8 @@ export function csv(rows: Score[]) {
         s.playerId,
         (s.sources?.length ? s.sources : [s.source]).join(' + '),
         ['standard', 'taiko', 'catch', 'mania'][s.mode],
-        s.artist,
-        s.title,
+        displaySongName(s.artist, s.artistRomanized, preferRomanized),
+        displaySongName(s.title, s.titleRomanized, preferRomanized),
         s.difficulty,
         s.mapper,
         s.mapHash,

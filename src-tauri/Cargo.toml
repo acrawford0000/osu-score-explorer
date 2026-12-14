@@ -1,6 +1,6 @@
 [package]
 name = "score-explorer"
-version = "0.10.0"
+version = "0.11.0"
 description = "Local osu! score explorer"
 edition = "2024"
 default-run = "score-explorer"
@@ -11,13 +11,14 @@ crate-type = ["lib", "cdylib", "staticlib"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-build"]
+desktop = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:tauri-build", "dep:tauri-plugin-updater", "dep:windows", "dep:windows-registry"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
 rayon = "1.11"
+tauri-plugin-updater = { version = "2.14.1", optional = true, default-features = false, features = ["rustls-tls", "system-proxy"] }
 tauri-plugin-opener = { version = "2", optional = true }
 tauri = { version = "2", features = ["protocol-asset"], optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
@@ -32,7 +33,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 rosu-pp = "=4.0.1"
 lazer-pp = { package = "rosu-pp-gemini", git = "https://github.com/Raregendary/rosu-pp-gemini", rev = "ba1741510d798c35f86b8aec6e026d5cb5399571" }
 osu-downloader = { git = "https://github.com/DesireThings/osu-shelf-legacy", rev = "17ee63688d6b29bc8dede70be92aac44534fdc18", default-features = false, features = ["test-helpers"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync"] }
 futures-util = "0.3"
 rosu-mods = { version = "0.4.1", features = ["serde"] }
 osu-db = { git = "https://github.com/kovaxis/osu-db", rev = "4cc3b836e1ee0e29eeadc7acad6e38824dd67243", default-features = false }
@@ -47,4 +48,6 @@ name = "inspect-library"
 path = "src/inspect.rs"
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Networking_Connectivity"], optional = true }
+windows-registry = { version = "0.6", optional = true }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

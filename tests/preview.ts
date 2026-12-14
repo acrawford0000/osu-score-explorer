@@ -141,10 +141,59 @@ document.addEventListener(
   },
   true,
 );
+const update = new URLSearchParams(location.search).get('update');
+const available = { version: '0.12.0', notes: 'Faster searches and new themes.', ready: false };
+let cancelTransfer: (() => void) | undefined;
+let notifyUpdate: ((event: { payload: string }) => void) | undefined;
 Object.assign(window, {
+  __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
   __TAURI_INTERNALS__: {
+    transformCallback: (fn: typeof notifyUpdate) => {
+      notifyUpdate = fn;
+      return 1;
+    },
     convertFileSrc: (path: string) => path,
     invoke: async (command: string, args: Record<string, unknown>) => {
+      if (command === 'plugin:event|listen') return 1;
+      if (command === 'update_startup')
+        return {
+          installed: !!update && update !== 'portable',
+          release: update === 'ready' || update === 'busy' ? { ...available, ready: true } : null,
+          warning: null,
+        };
+      if (command === 'check_update') {
+        events.push(command);
+        report();
+        if (update === 'offline') throw new Error('Offline');
+        return update && update !== 'current' ? available : null;
+      }
+      if (command === 'discard_update') return;
+      if (command === 'cancel_update_download') {
+        cancelTransfer?.();
+        events.push(command);
+        report();
+        return;
+      }
+      if (command === 'download_update') {
+        if (update === 'slow')
+          await new Promise<void>((_, reject) => {
+            cancelTransfer = () => reject(new Error('Download cancelled.'));
+          });
+        events.push(command);
+        report();
+        if (update === 'metered' && args.automatic) return null;
+        if (update === 'invalid') throw new Error('Signature verification failed.');
+        return { ...available, ready: true };
+      }
+      if (command === 'restart_and_update' && update === 'busy') {
+        notifyUpdate?.({ payload: 'Finish or pause active work before updating.' });
+        return;
+      }
+      if (['schedule_update', 'restart_and_update', 'open_releases'].includes(command)) {
+        events.push(command + (command === 'schedule_update' ? String(args.scheduled) : ''));
+        report();
+        return;
+      }
       if (command === 'open_osu_api_settings' || command === 'open_score_page') return;
       if (command === 'restore_api_connection')
         return {

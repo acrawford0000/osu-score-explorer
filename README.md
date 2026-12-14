@@ -8,11 +8,27 @@ osu! Score Explorer brings local **stable and lazer scores** into one desktop sc
 
 ![Score Explorer in the Bento theme with a sample library](docs/images/explorer-bento.jpg)
 
+## Updating Score Explorer
+
+If you have **0.10.0 or earlier**, run the [latest Windows setup](https://github.com/acrawford0000/osu-score-explorer/releases/latest) once. Setup reuses the existing Windows user installation. Your saved library and settings live in your Windows profile.
+
+Open **Library & settings → App updates** to choose a mode. Automatic is selected on first launch. Acknowledge the update notice or choose a different mode to start.
+
+- **Automatic** checks on launch and every 24 hours while open. It downloads updates on unmetered connections. You can cancel the download.
+- **Notify only** checks on the same schedule and lets you start the download.
+- **Manual** checks only when you press **Check for updates**.
+
+The app reads a small file from the latest stable GitHub Release. GitHub sees normal connection details such as your IP address. Update requests contain no scores, player names, paths or osu! credentials. The app verifies the installer and signed version before offering installation and checks them again before running it.
+
+Choose **Restart and update**, **Update when I close**, or **Later**. Check **Remember my choice** before choosing **Update when I close** to keep this behavior. Change **Always update when I close** in settings, or use **Skip this close** once. If the app is busy, finish or pause the work and try again. You can close without installing and come back to the verified update.
+
+Portable copies default to manual checks. You can turn on notifications. Download the portable ZIP and extract it to a new folder to keep using the portable edition.
+
 ## Explore your scores
 
 - Browse artwork cards or switch to a detailed score table.
 - Copy selected scores across pages, a full page or a progression table for Discord. Export every matching row to CSV with player, source, mods and estimated FC gain.
-- Search by song, artist, difficulty, or mapper.
+- Search by song, artist, difficulty, or mapper. Both original and romanized spellings work. The default display uses the beatmap's romanized names where available. Turn off **Romanize Japanese song titles and artist names** in **Library & settings** to see the originals. Run **Rescan** once on an older library to import alternate names from available sources.
 - Filter by player, mode, source, UTC dates, stars, PP, accuracy and misses. Match mods exactly, require several together or exclude them.
 - Choose **Save search** to name a filter and sort combination. Reopening a search includes newly imported plays that match it.
 - Reverse the sort order for oldest first or lower values first. **Best per map** keeps the highest result for the current sort metric per player, mode and revision across mods. Date keeps the latest play.
@@ -97,6 +113,8 @@ This is a difficulty estimate based on retained scores. The app uses the latest 
 Explore average **star rating, PP, and accuracy** by month or year. Hover or focus a chart point to see its average and sample size. Select it or a table period to open the contributing scores. **Back to progression** returns to the chart. All dates use UTC.
 
 Choose a player and mode. Remove individual filters or turn on **Full history** to temporarily ignore Explorer filters. Compare all attempts with the best result per map and mod combination in each period.
+
+Each retry suggestion shows the original PP and an estimated full-combo PP when available. The difference applies to that play. Profile PP also depends on how your other plays are weighted.
 
 Launch with `--retry-list` to open osu!standard retries for the default player and check for new scores in connected folders. This shortcut leaves pending imports available to resume and skips automatic beatmap downloads.
 

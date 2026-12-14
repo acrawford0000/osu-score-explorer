@@ -36,6 +36,15 @@ Reviewed the calculation worker and cache projection, replay lookup/export, map 
 
 Startup polling also waits until the initial library has loaded before calling destructive progress reads. The synthetic user flow exposed updates consumed before scores existed; with the guard, all 3,001 patches arrive through normal filtering and sorting.
 
+## Signed updates and beatmap names in 0.11.0
+
+- `proj-mod-by-feature`, `proj-pub-super-parent`, `api-avoid-statics` and `proj-feature-additive` keep updater state in the desktop store and updater dependencies out of command-line builds.
+- `async-no-lock-await`, `async-spawn-blocking`, `own-mutex-interior` and `conc-atomic-ordering` keep the candidate lock out of network awaits. A nonblocking activity permit deliberately spans each write command to prevent installation during the work. The calculator idle check leaves its UI patch queue untouched.
+- `async-select-racing`, `async-cancel-safety` and `async-watch-latest` cancel the streaming transfer before committing files. A bounded watch signal is sufficient because only cancellation matters.
+- `err-result-over-panic`, `err-no-unwrap-prod`, `err-question-mark` and `obs-no-sensitive-data` keep failures recoverable and avoid logging library data or secrets.
+- `serde-rename-all`, `serde-default-compat` and `type-option-nullable` preserve older score records without alternate names. Equivalent lazer calculation input bytes stay unchanged across the metadata refresh.
+- `test-descriptive-names`, `test-arrange-act-assert` and `lint-rustfmt-check` cover installer targeting, concurrent work, cache reuse and formatting.
+
 ## Measurements
 
 `cargo test --release --manifest-path src-tauri/Cargo.toml --lib benchmark_status_queue -- --ignored --nocapture`

@@ -135,14 +135,16 @@ describe('shared map comparison', () => {
   it('searches both players’ metadata and falls back to accuracy for uncomputed scores', () => {
     const a = row('a-less', { title: 'Old title', pp: null, accuracy: 96 });
     const betterA = row('a-more', { title: 'Old title', pp: null, accuracy: 98 });
-    const b = row('b', { playerId: 88, title: 'Updated Title' });
+    const b = row('b', { playerId: 88, title: '夜の歌', titleRomanized: 'Yoru no Uta' });
     const matching = groupComparison([a, b, betterA], 'id:42', 'id:88', '');
-    const result = pageComparison(matching, {
-      search: 'UPDATED title',
-      includeUnmatched: false,
-      size: 20,
-      page: 0,
-    });
-    expect(result.rows[0]).toMatchObject({ a: betterA, b });
+    for (const search of ['夜の歌', 'YORU NO UTA']) {
+      const result = pageComparison(matching, {
+        search,
+        includeUnmatched: false,
+        size: 20,
+        page: 0,
+      });
+      expect(result.rows[0]).toMatchObject({ a: betterA, b });
+    }
   });
 });

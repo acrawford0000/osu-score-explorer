@@ -29,7 +29,7 @@ pub fn installed(
             params![
                 meta.path,
                 meta.root,
-                format!("maps-1:{}:", library::stamp(&file)?),
+                format!("{}:{}:", maps::FILE_INDEX_VERSION, library::stamp(&file)?),
                 meta.hash,
                 serde_json::to_string(&meta).unwrap()
             ],
@@ -64,6 +64,12 @@ pub fn installed(
             }
             if !meta.artist.is_empty() {
                 score.artist = meta.artist.clone();
+            }
+            if let Some(title) = &meta.title_romanized {
+                score.title_romanized = Some(title.clone());
+            }
+            if let Some(artist) = &meta.artist_romanized {
+                score.artist_romanized = Some(artist.clone());
             }
             score.difficulty = meta.difficulty.clone();
             score.mapper = meta.mapper.clone();

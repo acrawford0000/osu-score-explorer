@@ -10,14 +10,14 @@ self.onmessage = (
   event: MessageEvent<
     | { type: 'load' | 'patch'; scores: Score[] }
     | { type: 'query'; query: Query }
-    | { type: 'export'; filters: Filters; drill: Drill | null }
+    | { type: 'export'; filters: Filters; drill: Drill | null; preferRomanized: boolean }
   >,
 ) => {
   if (event.data.type === 'export') {
     try {
       const rows = resultsFor(scores, event.data.filters, event.data.drill);
       self.postMessage({
-        csv: csv(rows),
+        csv: csv(rows, event.data.preferRomanized),
         count: rows.length,
       });
     } catch (error) {

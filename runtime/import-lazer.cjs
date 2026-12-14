@@ -15,6 +15,7 @@ try {
   const replayOnly = process.argv[5] === '--replays';
   const bySha = replayOnly ? new Map() : new Map([...realm.objects('Beatmap')].map(m => [m.Hash, m]));
   const filePath = hash => /^[a-f0-9]{64}$/i.test(hash || '') ? path.join(root, 'files', hash[0], hash.slice(0,2), hash) : null;
+  const name = value => value?.trim() || null;
   const rows = [];
   // Lazer snapshots can contain both legacy PascalCase and newer API-style snake_case enums.
   for (const s of realm.objects('Score')) {
@@ -32,7 +33,9 @@ try {
       onlineId: s.OnlineID > 0 ? String(s.OnlineID) : null, playerId: s.User?.OnlineID > 1 ? s.User.OnlineID : null,
       player: s.User?.Username || 'Unknown player', date: s.Date.toISOString(), mode: s.Ruleset?.OnlineID,
       mapHash: m?.MD5Hash || '', mapSha: s.BeatmapHash || '', mapPath: filePath(m?.Hash), artwork: filePath(background?.File?.Hash),
-      title: metadata?.TitleUnicode || metadata?.Title || 'Unmatched beatmap', artist: metadata?.ArtistUnicode || metadata?.Artist || '',
+      title: name(metadata?.TitleUnicode) || name(metadata?.Title) || 'Unmatched beatmap',
+      artist: name(metadata?.ArtistUnicode) || name(metadata?.Artist) || '',
+      titleRomanized: name(metadata?.Title), artistRomanized: name(metadata?.Artist),
       difficulty: m?.DifficultyName || '', mapper: metadata?.Author?.Username || '',
       stats: normalizeStatistics(JSON.parse(s.Statistics || '{}'), s.Ruleset?.OnlineID), maximum: normalizeStatistics(JSON.parse(s.MaximumStatistics || '{}'), s.Ruleset?.OnlineID), mods: JSON.parse(s.Mods || '[]'),
       combo: s.MaxCombo, rawScore: s.TotalScore, legacyScore: s.LegacyTotalScore, accuracy: s.Accuracy * 100,

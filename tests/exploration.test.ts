@@ -8,6 +8,7 @@ import {
   modLabel,
   attemptKey,
   gainLabel,
+  displaySongName,
   type Score,
 } from '../src/lib/model';
 import { conflicts, fullHistory, csv } from '../src/lib/exploration';
@@ -24,6 +25,20 @@ const play = (id: string, fields: Partial<Score> = {}): Score => ({
 });
 
 describe('search completeness', () => {
+  it('finds either song spelling and exports the selected spelling', () => {
+    const row = play('song', {
+      title: '夜の歌',
+      titleRomanized: 'Yoru no Uta',
+      artist: '花',
+      artistRomanized: 'Hana',
+    });
+    for (const search of ['夜の歌', 'yoru no uta', '花 uta', 'hana 夜の歌'])
+      expect(filterScores([row], { ...base, search })).toEqual([row]);
+    expect(csv([row])).toContain('"Hana","Yoru no Uta"');
+    expect(csv([row], false)).toContain('"花","夜の歌"');
+    expect(displaySongName('夜の歌', undefined, true)).toBe('夜の歌');
+    expect(displaySongName('', 'Hana', false)).toBe('Hana');
+  });
   it('reserves No Mod for scores without flags and groups implied stable mods', () => {
     expect(modLabel(0)).toBe('NM');
     for (let bit = 0; bit < 32; bit++) expect(modLabel(2 ** bit)).not.toBe('NM');

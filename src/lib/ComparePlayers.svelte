@@ -10,6 +10,7 @@
     type ComparePage,
   } from './comparison';
   import type { ComparisonMessage, ComparisonReply } from './comparison.worker';
+  import { displaySongName } from './model';
   import type { playerChoices, Score } from './model';
 
   let {
@@ -17,14 +18,20 @@
     players,
     player,
     mode,
+    preferRomanized,
     onOpen,
   }: {
     scores: Score[];
     players: ReturnType<typeof playerChoices>;
     player: string;
     mode: string;
+    preferRomanized: boolean;
     onOpen: (score: Score) => void;
   } = $props();
+  const songTitle = (score: Score) =>
+    displaySongName(score.title, score.titleRomanized, preferRomanized);
+  const songArtist = (score: Score) =>
+    displaySongName(score.artist, score.artistRomanized, preferRomanized);
 
   let selectedLeft = $state('');
   let selectedRight = $state('');
@@ -130,7 +137,7 @@
       type="button"
       class="score-button"
       disabled={comparing}
-      aria-label={`Open ${name}’s score on ${score.title} played ${scoreDate(score)} UTC`}
+      aria-label={`Open ${name}’s score on ${songTitle(score)} played ${scoreDate(score)} UTC`}
       onclick={() => onOpen(score)}
     >
       <strong>{formatMetric(score.pp, 1, ' PP')}</strong>
@@ -247,9 +254,13 @@
                 {#if map}
                   <tr>
                     <th scope="row" class="map-cell">
-                      <strong>{map.title || 'Unmatched beatmap'}</strong>
+                      <strong>{songTitle(map) || 'Unmatched beatmap'}</strong>
                       <span
-                        >{[map.artist, map.difficulty, mode === '' ? comparisonModes[map.mode] : '']
+                        >{[
+                          songArtist(map),
+                          map.difficulty,
+                          mode === '' ? comparisonModes[map.mode] : '',
+                        ]
                           .filter(Boolean)
                           .join(' · ')}</span
                       >

@@ -8,7 +8,7 @@ use std::{
 };
 
 pub const ENGINE: &str = "rosu-pp 4.0.1 / stable / policy-2";
-const IMPORT_SCHEMA: u8 = 3;
+const IMPORT_SCHEMA: u8 = 4;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Score {
@@ -19,6 +19,10 @@ pub struct Score {
     pub mode: u8,
     pub title: String,
     pub artist: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_romanized: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist_romanized: Option<String>,
     pub difficulty: String,
     pub mapper: String,
     pub mods: u32,
@@ -195,6 +199,21 @@ pub fn load(path: &Path) -> Result<Library, String> {
             s.sources.sort();
             s.sources.dedup();
             s.player_id = s.player_id.or(a.player_id);
+            if (s.title == "Unmatched beatmap"
+                || s.title.is_empty()
+                || a.title_romanized.as_deref() == Some(s.title.as_str()))
+                && !a.title.is_empty()
+                && a.title != "Unmatched beatmap"
+            {
+                s.title = a.title;
+            }
+            if (s.artist.is_empty() || a.artist_romanized.as_deref() == Some(s.artist.as_str()))
+                && !a.artist.is_empty()
+            {
+                s.artist = a.artist;
+            }
+            s.title_romanized = s.title_romanized.take().or(a.title_romanized);
+            s.artist_romanized = s.artist_romanized.take().or(a.artist_romanized);
         }
     }
     let merged_duplicates = links.len();
@@ -577,17 +596,31 @@ pub(crate) fn scan_into(
             let m = maps.get(hash.as_str()).copied();
             let shared = index.maps.get(&hash.to_ascii_lowercase());
             let metadata = shared.and_then(|maps| maps.first());
-            let previous: Option<Score> =
-                if metadata.is_none() && m.is_none() && existing.contains(&id) {
-                    c.query_row("SELECT data FROM scores WHERE id=?1", [&id], |r| {
-                        r.get::<_, String>(0)
-                    })
-                    .optional()
-                    .map_err(|e| e.to_string())?
-                    .and_then(|s| serde_json::from_str(&s).ok())
-                } else {
-                    None
-                };
+            let catalog_title = m
+                .and_then(|m| m.title_ascii.as_deref())
+                .and_then(crate::maps::nonblank);
+            let catalog_artist = m
+                .and_then(|m| m.artist_ascii.as_deref())
+                .and_then(crate::maps::nonblank);
+            let title_romanized = metadata
+                .and_then(|m| m.title_romanized.as_deref())
+                .or(catalog_title);
+            let artist_romanized = metadata
+                .and_then(|m| m.artist_romanized.as_deref())
+                .or(catalog_artist);
+            let previous: Option<Score> = if (title_romanized.is_none()
+                || artist_romanized.is_none())
+                && existing.contains(&id)
+            {
+                c.query_row("SELECT data FROM scores WHERE id=?1", [&id], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()
+                .map_err(|e| e.to_string())?
+                .and_then(|s| serde_json::from_str(&s).ok())
+            } else {
+                None
+            };
             let accuracy = accuracy(
                 mode,
                 r.count_300.into(),
@@ -607,24 +640,35 @@ pub(crate) fn scan_into(
                 date: timestamp,
                 mode,
                 title: metadata
-                    .filter(|m| !m.title.is_empty())
-                    .map(|m| m.title.clone())
+                    .and_then(|m| crate::maps::nonblank(&m.title))
                     .or_else(|| {
-                        m.and_then(|m| {
-                            m.title_unicode
-                                .clone()
-                                .filter(|s| !s.is_empty())
-                                .or_else(|| m.title_ascii.clone())
-                        })
+                        m.and_then(|m| m.title_unicode.as_deref())
+                            .and_then(crate::maps::nonblank)
                     })
-                    .or_else(|| previous.as_ref().map(|s| s.title.clone()))
-                    .unwrap_or_else(|| "Unmatched beatmap".into()),
+                    .or(catalog_title)
+                    .or_else(|| previous.as_ref().map(|s| s.title.as_str()))
+                    .unwrap_or("Unmatched beatmap")
+                    .into(),
                 artist: metadata
-                    .filter(|m| !m.artist.is_empty())
-                    .map(|m| m.artist.clone())
-                    .or_else(|| m.and_then(|m| m.artist_ascii.clone()))
-                    .or_else(|| previous.as_ref().map(|s| s.artist.clone()))
-                    .unwrap_or_default(),
+                    .and_then(|m| crate::maps::nonblank(&m.artist))
+                    .or_else(|| {
+                        m.and_then(|m| m.artist_unicode.as_deref())
+                            .and_then(crate::maps::nonblank)
+                    })
+                    .or(catalog_artist)
+                    .or_else(|| previous.as_ref().map(|s| s.artist.as_str()))
+                    .unwrap_or_default()
+                    .into(),
+                title_romanized: title_romanized
+                    .or_else(|| previous.as_ref().and_then(|s| s.title_romanized.as_deref()))
+                    .map(String::from),
+                artist_romanized: artist_romanized
+                    .or_else(|| {
+                        previous
+                            .as_ref()
+                            .and_then(|s| s.artist_romanized.as_deref())
+                    })
+                    .map(String::from),
                 difficulty: metadata
                     .filter(|m| !m.difficulty.is_empty())
                     .map(|m| m.difficulty.clone())
@@ -1036,9 +1080,9 @@ mod tests {
         let time = chrono::DateTime::from_timestamp(1500000000, 0).unwrap();
         catalog.beatmaps.push(osu_db::listing::Beatmap {
             artist_ascii: Some("Catalog artist".into()),
-            artist_unicode: None,
+            artist_unicode: Some("花".into()),
             title_ascii: Some("Recovered title".into()),
-            title_unicode: None,
+            title_unicode: Some("夜の歌".into()),
             creator: Some("Mapper".into()),
             difficulty_name: Some("Difficulty".into()),
             audio: None,
@@ -1092,13 +1136,53 @@ mod tests {
         catalog.save(folder.join("osu!.db")).unwrap();
         let repaired = import(&cache, &folder, None).unwrap();
         assert!(!repaired.source_unchanged);
-        assert_eq!(repaired.scores[0].title, "Recovered title");
-        assert_eq!(repaired.scores[0].artist, "Catalog artist");
+        assert_eq!(repaired.scores[0].title, "夜の歌");
+        assert_eq!(repaired.scores[0].artist, "花");
+        assert_eq!(
+            repaired.scores[0].title_romanized.as_deref(),
+            Some("Recovered title")
+        );
+        assert_eq!(
+            repaired.scores[0].artist_romanized.as_deref(),
+            Some("Catalog artist")
+        );
         assert!(
             repaired.scores[0].pp.is_none(),
             "Metadata must not invent PP without a map file"
         );
         assert!(import(&cache, &folder, None).unwrap().source_unchanged);
+        // A normal rescan of a previous cache refreshes metadata and reuses PP.
+        let id = &repaired.scores[0].id;
+        let c = db(&cache).unwrap();
+        c.execute(
+            "UPDATE scores SET data=json_remove(json_set(data,'$.recordVersion',3),'$.titleRomanized','$.artistRomanized') WHERE id=?1",
+            [id],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE metadata SET data=replace(data,'import-4','import-3') WHERE key LIKE 'stable_stamp:%'",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO calculations VALUES(?1,?2)",
+            params![
+                format!("{ENGINE}:{id}"),
+                r#"{"stars":4.3,"pp":100.0,"fc_pp":125.0,"max_combo":500}"#
+            ],
+        )
+        .unwrap();
+        let migrated = import(&cache, &folder, None).unwrap();
+        assert_eq!(migrated.calculated, 0);
+        assert_eq!(migrated.reused, 1);
+        assert_eq!(migrated.scores[0].id, *id);
+        assert_eq!(migrated.scores[0].pp, Some(100.0));
+        assert_eq!(migrated.scores[0].fc_pp, Some(125.0));
+        assert_eq!(
+            migrated.scores[0].title_romanized.as_deref(),
+            Some("Recovered title")
+        );
+        drop(c);
         let mut second = first.clone();
         second.timestamp += chrono::Duration::seconds(5);
         second.replay_hash = Some("second-replay".into());

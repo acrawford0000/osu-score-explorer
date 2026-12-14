@@ -19,6 +19,7 @@ pub mod sources;
 
 #[cfg(feature = "desktop")]
 mod desktop {
+    mod updates;
     use crate::library::{self, Library};
     use std::{
         path::PathBuf,
@@ -29,6 +30,7 @@ mod desktop {
     };
     use tauri::{Manager, State};
     struct Store {
+        updates: updates::Updates,
         path: PathBuf,
         importing: Arc<AtomicBool>,
         scans: Arc<crate::scan::Controller>,
@@ -61,6 +63,7 @@ mod desktop {
         id: u64,
         state: State<'_, Store>,
     ) -> Result<Library, String> {
+        let _work = state.updates.work()?;
         let path = state.path.clone();
         tauri::async_runtime::spawn_blocking(move || {
             crate::players::remove(&library::db(&path)?, id)?;
@@ -74,6 +77,7 @@ mod desktop {
         id: u64,
         state: State<'_, Store>,
     ) -> Result<crate::player_profiles::Identity, String> {
+        let _work = state.updates.work()?;
         let path = state.path.clone();
         tauri::async_runtime::spawn_blocking(move || crate::player_profiles::refresh(&path, id))
             .await
@@ -84,6 +88,7 @@ mod desktop {
         account: crate::players::Account,
         state: State<'_, Store>,
     ) -> Result<Library, String> {
+        let _work = state.updates.work()?;
         let path = state.path.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let c = library::db(&path)?;
@@ -102,6 +107,7 @@ mod desktop {
         action: crate::calculators::Action,
         state: State<'_, Store>,
     ) -> Result<(), String> {
+        let _work = state.updates.work()?;
         if state.importing.load(Ordering::Acquire) {
             return Err("Wait for the import to finish before changing calculations.".into());
         }
@@ -121,6 +127,7 @@ mod desktop {
     }
     #[tauri::command]
     async fn discard_interrupted_import(state: State<'_, Store>) -> Result<(), String> {
+        let _work = state.updates.work()?;
         let path = state.path.clone();
         let ctl = state.scans.clone();
         tauri::async_runtime::spawn_blocking(move || ctl.discard_interrupted(&library::db(&path)?))
@@ -133,6 +140,7 @@ mod desktop {
         force: bool,
         state: State<'_, Store>,
     ) -> Result<crate::scan::Outcome, String> {
+        let _work = state.updates.work()?;
         state
             .importing
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -177,6 +185,9 @@ mod desktop {
     }
     #[tauri::command]
     fn start_calculations(state: State<'_, Store>) {
+        let Ok(_work) = state.updates.work() else {
+            return;
+        };
         if !state.importing.load(Ordering::Acquire) {
             state.calculators.start(state.path.clone());
         }
@@ -186,6 +197,7 @@ mod desktop {
         calculator: String,
         state: State<'_, Store>,
     ) -> Result<Library, String> {
+        let _work = state.updates.work()?;
         if state.importing.load(Ordering::Acquire) {
             return Err("Wait for the import to finish before switching calculator.".into());
         }
@@ -225,6 +237,7 @@ mod desktop {
         mut options: crate::downloads::Options,
         state: State<'_, Store>,
     ) -> Result<(), String> {
+        let _work = state.updates.work()?;
         let service = state.online_replays.clone();
         let credentials = tauri::async_runtime::spawn_blocking(move || service.credentials())
             .await
@@ -284,7 +297,12 @@ mod desktop {
         }
     }
     #[tauri::command]
-    async fn export_scores_csv(app: tauri::AppHandle, csv: String) -> Result<bool, String> {
+    async fn export_scores_csv(
+        state: State<'_, Store>,
+        app: tauri::AppHandle,
+        csv: String,
+    ) -> Result<bool, String> {
+        let _work = state.updates.work()?;
         use tauri_plugin_dialog::DialogExt;
 
         tauri::async_runtime::spawn_blocking(move || {
@@ -322,6 +340,7 @@ mod desktop {
         sources: Vec<crate::sources::GameSource>,
         state: State<'_, Store>,
     ) -> Result<Vec<crate::sources::GameSource>, String> {
+        let _work = state.updates.work()?;
         let path = state.path.clone();
         tauri::async_runtime::spawn_blocking(move || {
             crate::sources::save_edits(&library::db(&path)?, sources)
@@ -348,6 +367,7 @@ mod desktop {
         credentials: crate::online_replays::Credentials,
         state: State<'_, Store>,
     ) -> Result<crate::api_settings::State, String> {
+        let _work = state.updates.work()?;
         let service = state.online_replays.clone();
         let path = state.path.clone();
         let lock = state.api_settings_lock.clone();
@@ -362,6 +382,7 @@ mod desktop {
     async fn disconnect_online_replays(
         state: State<'_, Store>,
     ) -> Result<crate::api_settings::State, String> {
+        let _work = state.updates.work()?;
         let service = state.online_replays.clone();
         let path = state.path.clone();
         let lock = state.api_settings_lock.clone();
@@ -376,6 +397,7 @@ mod desktop {
     async fn restore_api_connection(
         state: State<'_, Store>,
     ) -> Result<crate::api_settings::State, String> {
+        let _work = state.updates.work()?;
         let service = state.online_replays.clone();
         let path = state.path.clone();
         let lock = state.api_settings_lock.clone();
@@ -390,6 +412,7 @@ mod desktop {
     async fn forget_api_connection(
         state: State<'_, Store>,
     ) -> Result<crate::api_settings::State, String> {
+        let _work = state.updates.work()?;
         let service = state.online_replays.clone();
         let path = state.path.clone();
         let lock = state.api_settings_lock.clone();
@@ -405,6 +428,7 @@ mod desktop {
         id: String,
         state: State<'_, Store>,
     ) -> Result<crate::online_replays::Status, String> {
+        let _work = state.updates.work()?;
         let path = state.path.clone();
         let service = state.online_replays.clone();
         tauri::async_runtime::spawn_blocking(move || service.check(&path, &id))
@@ -416,6 +440,7 @@ mod desktop {
         ids: Vec<String>,
         state: State<'_, Store>,
     ) -> Result<crate::replays::Availability, String> {
+        let _work = state.updates.work()?;
         let path = state.path.clone();
         let lock = state.replay_lock.clone();
         tauri::async_runtime::spawn_blocking(move || {
@@ -434,6 +459,7 @@ mod desktop {
         actions: State<'_, crate::replay_actions::ReplayActions>,
         state: State<'_, Store>,
     ) -> Result<String, String> {
+        let _work = state.updates.work()?;
         let path = state.path.clone();
         let service = state.online_replays.clone();
         let actions = actions.inner().clone();
@@ -453,6 +479,7 @@ mod desktop {
     }
     #[tauri::command]
     async fn load_library(state: State<'_, Store>) -> Result<Library, String> {
+        let _work = state.updates.work()?;
         let path = state.path.clone();
         tauri::async_runtime::spawn_blocking(move || library::load(&path))
             .await
@@ -465,6 +492,7 @@ mod desktop {
         force: Option<bool>,
         state: State<'_, Store>,
     ) -> Result<Library, String> {
+        let _work = state.updates.work()?;
         state
             .importing
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -496,6 +524,7 @@ mod desktop {
         force: Option<bool>,
         state: State<'_, Store>,
     ) -> Result<Library, String> {
+        let _work = state.updates.work()?;
         state
             .importing
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -511,6 +540,8 @@ mod desktop {
     }
     pub fn run() {
         tauri::Builder::default()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .on_window_event(updates::window_event)
             .plugin(tauri_plugin_dialog::init())
             .manage(crate::replay_actions::ReplayActions::default())
             .setup(|app| {
@@ -527,6 +558,7 @@ mod desktop {
                 let downloads = Arc::new(crate::downloads::Controller::default());
                 downloads.restore(&directory.join("library.sqlite"));
                 app.manage(Store {
+                    updates: updates::Updates::new(directory.join("updates"))?,
                     path: directory.join("library.sqlite"),
                     importing: Arc::new(AtomicBool::new(false)),
                     scans,
@@ -539,6 +571,14 @@ mod desktop {
                 Ok(())
             })
             .invoke_handler(tauri::generate_handler![
+                updates::update_startup,
+                updates::check_update,
+                updates::download_update,
+                updates::cancel_update_download,
+                updates::discard_update,
+                updates::schedule_update,
+                updates::restart_and_update,
+                updates::open_releases,
                 load_library,
                 scan_library,
                 discard_interrupted_import,

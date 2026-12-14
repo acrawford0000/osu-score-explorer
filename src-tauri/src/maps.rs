@@ -15,11 +15,22 @@ pub struct LocalMap {
     pub hash: String,
     pub title: String,
     pub artist: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_romanized: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist_romanized: Option<String>,
     pub difficulty: String,
     pub mapper: String,
     pub audio: Option<String>,
     pub background: Option<String>,
 }
+pub(crate) const FILE_INDEX_VERSION: &str = "maps-2";
+
+pub(crate) fn nonblank(value: &str) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty()).then_some(value)
+}
+
 pub struct Index {
     pub maps: HashMap<String, Vec<LocalMap>>,
     pub changed: HashSet<String>,
@@ -66,23 +77,23 @@ pub(crate) fn parse(root: &Path, file: &Path, bytes: &[u8]) -> LocalMap {
             image = Some(relative(parent, name));
         }
     }
-    let field = |a: &str, b: &str| {
-        fields
-            .get(a)
-            .filter(|v| !v.is_empty())
-            .or_else(|| fields.get(b))
-            .copied()
-            .unwrap_or("")
-            .to_string()
-    };
+    let field = |name| fields.get(name).and_then(|value| nonblank(value));
     LocalMap {
         path: file.to_string_lossy().into(),
         root: root.to_string_lossy().into(),
         hash: format!("{:x}", md5::compute(bytes)),
-        title: field("TitleUnicode", "Title"),
-        artist: field("ArtistUnicode", "Artist"),
-        difficulty: field("Version", "Version"),
-        mapper: field("Creator", "Creator"),
+        title: field("TitleUnicode")
+            .or_else(|| field("Title"))
+            .unwrap_or_default()
+            .into(),
+        artist: field("ArtistUnicode")
+            .or_else(|| field("Artist"))
+            .unwrap_or_default()
+            .into(),
+        title_romanized: field("Title").map(String::from),
+        artist_romanized: field("Artist").map(String::from),
+        difficulty: field("Version").unwrap_or_default().into(),
+        mapper: field("Creator").unwrap_or_default().into(),
         audio: fields
             .get("AudioFilename")
             .filter(|v| !v.is_empty())
@@ -272,7 +283,7 @@ pub(crate) fn refresh_shared(
                     let path = file.to_string_lossy();
                     let stamp = library::stamp(file).ok()?;
                     let fingerprint = format!(
-                        "maps-1:{stamp}:{}",
+                        "{FILE_INDEX_VERSION}:{stamp}:{}",
                         media
                             .get(file)
                             .map(serde_json::Value::to_string)
@@ -465,6 +476,8 @@ mod tests {
         let map = first.maps.values().next().unwrap().first().unwrap();
         assert_eq!(map.title, "曲");
         assert_eq!(map.artist, "Composer: Remix");
+        assert_eq!(map.title_romanized.as_deref(), Some("Fixture"));
+        assert_eq!(map.artist_romanized.as_deref(), Some("Composer: Remix"));
         assert_eq!(
             safe_file(Path::new(&map.root), Path::new(map.audio.as_ref().unwrap())),
             Some(audio.canonicalize().unwrap())
@@ -490,6 +503,17 @@ mod tests {
                 .unwrap()
                 .changed
                 .is_empty()
+        );
+        c.execute(
+            "UPDATE beatmap_files SET stamp=replace(stamp,'maps-2','maps-1'),data=json_remove(data,'$.title_romanized','$.artist_romanized')",
+            [],
+        )
+        .unwrap();
+        let refreshed = refresh(&mut c, &root, &root.join("Songs"), generation, false).unwrap();
+        assert!(refreshed.changed.contains(&hash));
+        assert_eq!(
+            refreshed.maps[&hash][0].title_romanized.as_deref(),
+            Some("Fixture")
         );
         assert!(safe_file(&store, &root.join("cache.sqlite")).is_none());
         drop(c);
