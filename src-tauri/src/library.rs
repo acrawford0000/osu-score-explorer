@@ -403,6 +403,24 @@ pub fn import_scan(
     force: bool,
 ) -> Result<Library, String> {
     let started = std::time::Instant::now();
+    let control = crate::scan::Controller::default();
+    scan_into(
+        path,
+        root,
+        songs,
+        force,
+        &mut crate::scan::Session::new(&control)?,
+    )?
+    .project(path, started)
+}
+pub(crate) fn scan_into(
+    path: &Path,
+    root: &Path,
+    songs: Option<&Path>,
+    force: bool,
+    session: &mut crate::scan::Session<'_>,
+) -> Result<crate::scan::Stats, String> {
+    use rayon::prelude::*;
     let source = root.join("scores.db");
     let before = stamp(&source)?;
     let catalog_path = root.join("osu!.db");
@@ -420,8 +438,9 @@ pub fn import_scan(
         crate::sources::value(&c, &format!("stable_map_generation:{install}"))
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-    let media_warning = crate::replays::refresh_lazer(path).err();
-    let index = crate::maps::refresh(&mut c, root, &song_root, previous_generation, force)?;
+    session.ensure_index(&mut c, path, root, &song_root, previous_generation, force)?;
+    let index = session.index.as_ref().ok_or("missing beatmap index")?;
+    let media_warning = session.media_warning.clone();
     let source_key = format!("{source_key}|map-index-1:{}", index.generation);
     let configuration = format!(
         "{}|{}|catalog:{catalog_stamp}",
@@ -449,13 +468,12 @@ pub fn import_scan(
         .optional()
         .map_err(|e| e.to_string())?;
     if !force && last.as_deref() == Some(source_key.as_str()) {
-        let mut result = load(path)?;
-        result.reused = result.scores.iter().filter(|s| s.pp.is_some()).count();
-        result.unchanged = result.scores.len();
-        result.source_unchanged = true;
-        result.scan_ms = started.elapsed().as_millis();
-        return Ok(result);
+        return Ok(crate::scan::Stats {
+            skipped: true,
+            ..Default::default()
+        });
     }
+    session.control.checkpoint("Reading stable scores", 0, 0)?;
     let score_bytes =
         fs::read(&source).map_err(|e| format!("Cannot read {}: {e}", source.display()))?;
     if stamp(&source)? != before {
@@ -527,28 +545,18 @@ pub fn import_scan(
                 .collect()
         })
         .unwrap_or_default();
-    let tx = c.transaction().map_err(|e| e.to_string())?;
-    if let Some(player) = listing
-        .as_ref()
-        .and_then(|l| l.player_name.as_ref())
-        .filter(|p| !p.is_empty())
-    {
-        tx.execute(
-            "INSERT OR REPLACE INTO metadata VALUES('default_player',?1)",
-            [player],
-        )
-        .map_err(|e| e.to_string())?;
-    }
     let mut reused = 0;
     let mut calculated = 0;
     let mut unchanged = 0;
     let mut records = HashMap::new();
     let mut seen = HashSet::new();
-    let mut loaded: HashMap<String, Option<(rosu_pp::Beatmap, String, Option<PathBuf>)>> =
-        HashMap::new();
-    let mut difficulties: HashMap<String, Option<rosu_pp::any::DifficultyAttributes>> =
-        HashMap::new();
-    for group in &list.beatmaps {
+    let mut jobs: HashMap<String, Vec<(Score, Option<Calculation>)>> = HashMap::new();
+    for (n, group) in list.beatmaps.iter().enumerate() {
+        if n % 512 == 0 {
+            session
+                .control
+                .checkpoint("Matching scores", n, list.beatmaps.len())?;
+        }
         for r in &group.scores {
             let hash = r
                 .beatmap_hash
@@ -571,7 +579,7 @@ pub fn import_scan(
             let metadata = shared.and_then(|maps| maps.first());
             let previous: Option<Score> =
                 if metadata.is_none() && m.is_none() && existing.contains(&id) {
-                    tx.query_row("SELECT data FROM scores WHERE id=?1", [&id], |r| {
+                    c.query_row("SELECT data FROM scores WHERE id=?1", [&id], |r| {
                         r.get::<_, String>(0)
                     })
                     .optional()
@@ -589,7 +597,7 @@ pub fn import_scan(
                 r.count_katsu.into(),
                 r.count_miss.into(),
             );
-            let mut score = Score {
+            let score = Score {
                 id: id.clone(),
                 map_hash: hash.clone(),
                 player: r
@@ -662,126 +670,192 @@ pub fn import_scan(
                 solo_online_id: None,
             };
             let key = format!("{ENGINE}:{id}");
-            let cached: Option<String> = tx
-                .query_row(
-                    "SELECT data FROM calculations WHERE key=?1",
-                    [&key],
-                    |row| row.get(0),
-                )
+            let cached: Option<String> = c
+                .prepare_cached("SELECT data FROM calculations WHERE key=?1")
+                .map_err(|e| e.to_string())?
+                .query_row([&key], |row| row.get(0))
                 .optional()
                 .map_err(|e| e.to_string())?;
-            let mut calc: Option<Calculation> = cached.and_then(|x| serde_json::from_str(&x).ok());
-            if !loaded.contains_key(&hash) {
-                let mut candidates = Vec::new();
-                if let Some(maps) = shared {
-                    for map in maps {
-                        if !map.path.is_empty() {
-                            candidates.push((
-                                PathBuf::from(&map.root),
-                                PathBuf::from(&map.path),
-                                map.background.clone(),
-                            ));
-                        }
-                    }
-                }
-                if let Some(map) = m
-                    && let (Some(folder), Some(file)) = (&map.folder_name, &map.file_name)
-                {
-                    candidates.push((song_root.clone(), song_root.join(folder).join(file), None));
-                }
-                let entry = candidates.into_iter().find_map(|(base, file, image)| {
-                    let file = crate::maps::safe_file(&base, &file)?;
-                    let bytes = fs::read(&file).ok()?;
-                    if !format!("{:x}", md5::compute(&bytes)).eq_ignore_ascii_case(&hash) {
-                        return None;
-                    }
-                    let text = String::from_utf8_lossy(&bytes);
-                    let image = image
-                        .and_then(|p| crate::maps::safe_file(&base, Path::new(&p)))
-                        .or_else(|| background(&file, &text));
-                    let map = rosu_pp::Beatmap::from_bytes(&bytes).ok()?;
-                    Some((map, hash.clone(), image))
-                });
-                loaded.insert(hash.clone(), entry);
-            }
-            let entry = loaded.get(&hash).and_then(Option::as_ref);
-            let image = entry
-                .and_then(|(_, _, p)| p.as_ref())
-                .map(|p| p.to_string_lossy().to_string());
-            score.has_artwork = image.is_some();
+            let calc: Option<Calculation> = cached.and_then(|x| serde_json::from_str(&x).ok());
             if calc.is_some() {
                 reused += 1;
-            } else if score.mods & (128 | 2048 | 8192 | 536870912) == 0 {
-                if let Some((map, _, _)) = entry {
-                    let diff_key = format!("{hash}:{mode}:{}", score.mods);
-                    let attrs = difficulties
-                        .entry(diff_key)
-                        .or_insert_with(|| difficulty(map, mode, score.mods));
-                    if let Some(attrs) = attrs {
-                        if complete(attrs, &score) {
-                            let actual = performance(attrs.clone(), &score);
-                            let mut hypothetical = score.clone();
-                            hypothetical.misses = 0;
-                            hypothetical.combo = attrs.max_combo();
-                            match attrs {
-                                rosu_pp::any::DifficultyAttributes::Catch(a) => {
-                                    hypothetical.n300 = a.n_fruits;
-                                    hypothetical.n100 = a.n_droplets;
-                                }
-                                rosu_pp::any::DifficultyAttributes::Mania(_) => {
-                                    hypothetical.n_geki += score.misses
-                                }
-                                _ => hypothetical.n300 += score.misses,
-                            }
-                            let fc = performance(attrs.clone(), &hypothetical);
-                            if actual.is_finite() && fc.is_finite() && attrs.stars().is_finite() {
-                                calc = Some(Calculation {
-                                    stars: attrs.stars(),
-                                    pp: actual,
-                                    fc_pp: fc,
-                                    max_combo: attrs.max_combo(),
-                                });
-                                tx.execute(
-                                    "INSERT OR REPLACE INTO calculations VALUES(?1,?2)",
-                                    params![
-                                        key,
-                                        serde_json::to_string(&calc).map_err(|e| e.to_string())?
-                                    ],
-                                )
-                                .map_err(|e| e.to_string())?;
-                                calculated += 1;
-                            } else {
-                                score.status = "Calculation produced invalid values".into();
-                            }
-                        } else {
-                            score.status =
-                                "Incomplete play or judgment counts do not match this map".into();
-                        }
-                    } else {
-                        score.status = "Map could not be safely calculated or converted".into();
-                    }
-                }
-            } else {
-                score.status = "PP calculation not yet supported for this mode or mod".into();
             }
-            if let Some(calc) = calc {
-                score.calculation_version = ENGINE.into();
-                score.stars = Some(calc.stars);
-                score.pp = Some(calc.pp);
-                score.fc_pp = Some(calc.fc_pp);
-                score.max_combo = Some(calc.max_combo);
-                if score.misses == 0 && score.combo == calc.max_combo {
-                    score.fc = true;
-                }
-                score.status = if entry.is_some() {
-                    "Ready"
-                } else {
-                    "Cached calculation; local map missing"
-                }
-                .into();
-            }
-            records.insert(id, (score, image));
+            jobs.entry(hash).or_default().push((score, calc));
         }
+    }
+    let total = jobs.len();
+    let mut groups = jobs.into_iter();
+    let mut done = 0;
+    loop {
+        let batch: Vec<_> = groups.by_ref().take(256).collect();
+        if batch.is_empty() {
+            break;
+        }
+        session
+            .control
+            .checkpoint("Calculating stable maps", done, total)?;
+        done += batch.len();
+        let computed: Vec<_> = session.pool.install(|| {
+            batch
+                .into_par_iter()
+                .map(|(hash, attempts)| {
+                    let m = maps.get(hash.as_str()).copied();
+                    let shared = index.maps.get(&hash.to_ascii_lowercase());
+                    let mut candidates = Vec::new();
+                    if let Some(maps) = shared {
+                        for map in maps {
+                            if !map.path.is_empty() {
+                                candidates.push((
+                                    PathBuf::from(&map.root),
+                                    PathBuf::from(&map.path),
+                                    map.background.clone(),
+                                ));
+                            }
+                        }
+                    }
+                    if let Some(map) = m
+                        && let (Some(folder), Some(file)) = (&map.folder_name, &map.file_name)
+                    {
+                        candidates.push((
+                            song_root.clone(),
+                            song_root.join(folder).join(file),
+                            None,
+                        ));
+                    }
+                    let entry = candidates.into_iter().find_map(|(base, file, image)| {
+                        let file = crate::maps::safe_file(&base, &file)?;
+                        let bytes = fs::read(&file).ok()?;
+                        if !format!("{:x}", md5::compute(&bytes)).eq_ignore_ascii_case(&hash) {
+                            return None;
+                        }
+                        let text = String::from_utf8_lossy(&bytes);
+                        let image = image
+                            .and_then(|p| crate::maps::safe_file(&base, Path::new(&p)))
+                            .or_else(|| background(&file, &text));
+                        let map = rosu_pp::Beatmap::from_bytes(&bytes).ok()?;
+                        Some((map, hash.clone(), image))
+                    });
+                    let entry = entry.as_ref();
+                    let mut difficulties = HashMap::new();
+                    let mut results = Vec::with_capacity(attempts.len());
+                    for (mut score, mut calc) in attempts {
+                        let cached = calc.is_some();
+                        let mode = score.mode;
+                        let image = entry
+                            .and_then(|(_, _, p)| p.as_ref())
+                            .map(|p| p.to_string_lossy().to_string());
+                        score.has_artwork = image.is_some();
+                        if !cached && score.mods & (128 | 2048 | 8192 | 536870912) == 0 {
+                            if let Some((map, _, _)) = entry {
+                                let diff_key = (mode, score.mods);
+                                let attrs = difficulties
+                                    .entry(diff_key)
+                                    .or_insert_with(|| difficulty(map, mode, score.mods));
+                                if let Some(attrs) = attrs {
+                                    if complete(attrs, &score) {
+                                        let actual = performance(attrs.clone(), &score);
+                                        let mut hypothetical = score.clone();
+                                        hypothetical.misses = 0;
+                                        hypothetical.combo = attrs.max_combo();
+                                        match attrs {
+                                            rosu_pp::any::DifficultyAttributes::Catch(a) => {
+                                                hypothetical.n300 = a.n_fruits;
+                                                hypothetical.n100 = a.n_droplets;
+                                            }
+                                            rosu_pp::any::DifficultyAttributes::Mania(_) => {
+                                                hypothetical.n_geki += score.misses
+                                            }
+                                            _ => hypothetical.n300 += score.misses,
+                                        }
+                                        let fc = performance(attrs.clone(), &hypothetical);
+                                        if actual.is_finite()
+                                            && fc.is_finite()
+                                            && attrs.stars().is_finite()
+                                        {
+                                            calc = Some(Calculation {
+                                                stars: attrs.stars(),
+                                                pp: actual,
+                                                fc_pp: fc,
+                                                max_combo: attrs.max_combo(),
+                                            });
+                                        } else {
+                                            score.status =
+                                                "Calculation produced invalid values".into();
+                                        }
+                                    } else {
+                                        score.status =
+                                "Incomplete play or judgment counts do not match this map".into();
+                                    }
+                                } else {
+                                    score.status =
+                                        "Map could not be safely calculated or converted".into();
+                                }
+                            }
+                        } else if !cached {
+                            score.status =
+                                "PP calculation not yet supported for this mode or mod".into();
+                        }
+                        if let Some(calc) = &calc {
+                            score.calculation_version = ENGINE.into();
+                            score.stars = Some(calc.stars);
+                            score.pp = Some(calc.pp);
+                            score.fc_pp = Some(calc.fc_pp);
+                            score.max_combo = Some(calc.max_combo);
+                            if score.misses == 0 && score.combo == calc.max_combo {
+                                score.fc = true;
+                            }
+                            score.status = if entry.is_some() {
+                                "Ready"
+                            } else {
+                                "Cached calculation; local map missing"
+                            }
+                            .into();
+                        }
+                        results.push((score, image, if cached { None } else { calc }));
+                    }
+                    results
+                })
+                .collect()
+        });
+        // Durable calculation checkpoints. Score rows and the source fingerprint
+        // remain atomic even if the app closes between batches.
+        let cache = c.transaction().map_err(|e| e.to_string())?;
+        {
+            let mut insert = cache
+                .prepare_cached("INSERT OR REPLACE INTO calculations VALUES(?1,?2)")
+                .map_err(|e| e.to_string())?;
+            for (score, image, fresh) in computed.into_iter().flatten() {
+                if let Some(value) = fresh {
+                    insert
+                        .execute(params![
+                            format!("{ENGINE}:{}", score.id),
+                            serde_json::to_string(&value).map_err(|e| e.to_string())?
+                        ])
+                        .map_err(|e| e.to_string())?;
+                    calculated += 1;
+                }
+                records.insert(score.id.clone(), (score, image));
+            }
+        }
+        cache.commit().map_err(|e| e.to_string())?;
+    }
+    session
+        .control
+        .checkpoint("Saving stable scores", total, total)?;
+    if stamp(&source)? != before {
+        return Err("scores.db changed during calculation. Retry after saving finishes".into());
+    }
+    let tx = c.transaction().map_err(|e| e.to_string())?;
+    if let Some(player) = listing
+        .as_ref()
+        .and_then(|l| l.player_name.as_ref())
+        .filter(|p| !p.is_empty())
+    {
+        tx.execute(
+            "INSERT OR REPLACE INTO metadata VALUES('default_player',?1)",
+            [player],
+        )
+        .map_err(|e| e.to_string())?;
     }
     for (id, (score, image)) in &records {
         if let Some(image) = image {
@@ -834,13 +908,13 @@ pub fn import_scan(
     }
     tx.commit().map_err(|e| e.to_string())?;
     crate::lazer::rebuild_links(path)?;
-    let mut result = load(path)?;
-    result.reused = reused;
-    result.calculated = calculated;
-    result.unchanged = unchanged;
-    result.new_scores = records.keys().filter(|id| !existing.contains(*id)).count();
-    result.scan_ms = started.elapsed().as_millis();
-    Ok(result)
+    Ok(crate::scan::Stats {
+        reused,
+        calculated,
+        unchanged,
+        new_scores: records.keys().filter(|id| !existing.contains(*id)).count(),
+        skipped: false,
+    })
 }
 pub fn artwork(path: &Path, id: &str) -> Result<Option<String>, String> {
     let c = db(path)?;

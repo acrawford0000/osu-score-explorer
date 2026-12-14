@@ -1,6 +1,6 @@
 # Third party acknowledgements
 
-The application uses Tauri, Svelte, Lucide, osu-db, rosu-pp, rosu-mods, SQLite and rusqlite, reqwest/rustls, zip, and the Realm JavaScript SDK. Their copyright notices and license terms remain with their respective projects and packages.
+The application uses Tauri, tauri-plugin-opener, Rayon, Svelte, Lucide, osu-db, rosu-pp, rosu-mods, SQLite and rusqlite, reqwest/rustls, zip, and the Realm JavaScript SDK. Their copyright notices and license terms remain with their respective projects and packages.
 
 Concurrent beatmap downloads use [osu-downloader](https://github.com/DesireThings/osu-shelf-legacy/tree/17ee63688d6b29bc8dede70be92aac44534fdc18/osu-downloader), derived from uwuclxdy/osu-downloader, under MIT OR Apache-2.0. The included MIT notice is in `licenses/osu-downloader-MIT.txt`. Public mirrors are independent services. Optional map identification uses osu! API v2.
 

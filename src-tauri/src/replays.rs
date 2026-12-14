@@ -75,7 +75,7 @@ fn refresh_one(path: &Path, root: &Path) -> Result<(), String> {
     let output = scratch.join("replays.json");
     lazer::snapshot(&source, &snapshot)?;
     let runtime = lazer::runtime()?;
-    let mut command = Command::new(runtime.join("node.exe"));
+    let mut command = Command::new(runtime.join(lazer::NODE));
     command
         .arg(runtime.join("import-lazer.cjs"))
         .arg(&snapshot)

@@ -59,6 +59,107 @@ fn ambiguous_names_stay_unlinked_and_manual_history_never_overrides_verified_ids
 }
 
 #[test]
+fn removing_manual_links_detaches_only_manually_assigned_plays() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE metadata(key TEXT PRIMARY KEY,data TEXT)")
+        .unwrap();
+    let raw = vec![
+        row("Imported alias", Some(42), "2024"),
+        row("Old Name", None, "2020"),
+        row("old name", Some(99), "2026"),
+        row("Former Name", None, "2021"),
+        row("Backup alias", None, "2022"),
+    ];
+    let original = Account {
+        id: 42,
+        name: "Current Name".into(),
+        aliases: vec!["Former Name".into(), "Old Name".into()],
+    };
+    save(&c, original.clone()).unwrap();
+    save(
+        &c,
+        Account {
+            id: 27,
+            name: "Friend".into(),
+            aliases: vec!["Backup alias".into()],
+        },
+    )
+    .unwrap();
+    let mut linked = raw.clone();
+    resolve(&c, &mut linked);
+    assert_eq!(linked[1].player_id, None, "Shared names are ambiguous");
+    assert_eq!(linked[3].player_id, Some(42));
+
+    remove(&c, 42).unwrap();
+    let mut remaining = raw.clone();
+    resolve(&c, &mut remaining);
+
+    assert_eq!(remaining[0].player_id, Some(42));
+    assert_eq!(remaining[1].player_id, Some(99));
+    assert_eq!(remaining[2].player_id, Some(99));
+    assert_eq!(remaining[3].player_id, None);
+    assert_eq!(remaining[4].player_id, Some(27));
+    assert_eq!(manual_links(&c).unwrap().len(), 1);
+
+    save(&c, original).unwrap();
+    let mut restored = raw;
+    resolve(&c, &mut restored);
+    assert_eq!(restored[3].player_id, Some(42));
+}
+
+#[test]
+fn manual_links_deduplicate_names_and_preserve_older_data_on_invalid_edit() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE metadata(key TEXT PRIMARY KEY,data TEXT)")
+        .unwrap();
+    save(
+        &c,
+        Account {
+            id: 42,
+            name: " Current Name ".into(),
+            aliases: vec![
+                "previous name".into(),
+                "Previous Name ".into(),
+                "current name".into(),
+            ],
+        },
+    )
+    .unwrap();
+
+    let failure = save(
+        &c,
+        Account {
+            id: 42,
+            name: " ".into(),
+            aliases: vec![],
+        },
+    );
+
+    assert!(failure.is_err());
+    let records = manual_links(&c).unwrap();
+    assert_eq!(records[0].name, "Current Name");
+    assert_eq!(records[0].aliases, ["previous name"]);
+}
+
+#[test]
+fn malformed_saved_links_are_reported_and_never_overwritten() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE metadata(key TEXT PRIMARY KEY,data TEXT);
+         INSERT INTO metadata VALUES('player_accounts','unreadable account data')",
+    )
+    .unwrap();
+
+    let failure = remove(&c, 42);
+
+    assert!(failure.unwrap_err().contains("decode manual account links"));
+    assert_eq!(
+        crate::sources::value(&c, "player_accounts").as_deref(),
+        Some("unreadable account data")
+    );
+}
+
+#[test]
 fn cached_library_matches_stable_names_to_lazer_ids_without_rewriting_records() {
     let folder = std::env::temp_dir().join(format!(
         "score-explorer-players-{}-{}",

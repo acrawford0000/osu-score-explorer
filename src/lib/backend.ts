@@ -9,11 +9,30 @@ export const saveSources = (sources: GameSource[]) =>
   invoke<GameSource[]>('save_sources', { sources });
 export const isDesktop = '__TAURI_INTERNALS__' in window;
 export const loadLibrary = () => invoke<Library>('load_library');
-export const importStable = (root: string, songs: string | null, force = false) =>
-  invoke<Library>('import_stable', { root, songs, force });
+export type ScanProgress = {
+  phase: 'idle' | 'running' | 'paused' | 'cancelling' | 'interrupted';
+  folder: number;
+  folders: number;
+  stage: string;
+  processed: number;
+  total: number;
+  workers: number;
+};
+export type QueueAction = 'pause' | 'resume' | 'cancel';
+export const scanLibrary = (sources: GameSource[] | null, force: boolean) =>
+  invoke<{ library: Library; completed: number; errors: string[]; cancelled: boolean }>(
+    'scan_library',
+    { sources, force },
+  );
+export const discardInterruptedImport = () => invoke<void>('discard_interrupted_import');
+export const scanProgress = () => invoke<ScanProgress>('scan_progress');
+export const controlImport = (action: QueueAction) => invoke<void>('control_import', { action });
+export const controlCalculations = (action: QueueAction) =>
+  invoke<void>('control_calculations', { action });
+export const prioritizeCalculations = (ids: string[]) =>
+  invoke<void>('prioritize_calculations', { ids });
+export const startupRetryList = () => invoke<boolean>('startup_retry_list');
 export const artwork = (id: string) => invoke<string | null>('artwork', { id });
-export const importLazer = (root: string, force = false) =>
-  invoke<Library>('import_lazer', { root, force });
 export const replayAvailability = (ids: string[]) =>
   invoke<{ available: { id: string; filename: string }[]; warning: string | null }>(
     'replay_availability',
@@ -73,6 +92,18 @@ export const startDownloads = (options: DownloadOptions) =>
 export const downloadStatus = () => invoke<DownloadStatus>('download_status');
 export const pauseDownloads = () => invoke<void>('pause_downloads');
 export type CalculationStatus = {
+  phase:
+    | 'idle'
+    | 'preparing'
+    | 'running'
+    | 'pausing'
+    | 'paused'
+    | 'cancelling'
+    | 'cancelled'
+    | 'finished'
+    | 'failed';
+  workers: number;
+  difficultyCalculations: number;
   running: boolean;
   processed: number;
   total: number;
@@ -85,8 +116,6 @@ export const calculationStatus = () => invoke<CalculationStatus>('calculation_st
 export const startCalculations = () => invoke<void>('start_calculations');
 export const selectCalculator = (calculator: string) =>
   invoke<Library>('select_calculator', { calculator });
-export const savePlayerAccount = (account: import('./model').PlayerAccount) =>
-  invoke<Library>('save_player_account', { account });
 export const refreshPlayerIdentity = (id: number) =>
   invoke<{ accounts: import('./model').PlayerAccount[]; assignments: [string, number | null][] }>(
     'refresh_player_identity',

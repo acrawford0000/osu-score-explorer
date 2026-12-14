@@ -1,20 +1,20 @@
 # Planned features
 
-## Next priorities after 0.9.0
+## Next priorities after 0.10.0
 
 ### Recover a missing score or replay
 
 - [ ] From a score, locate the exact beatmap locally, download its set, skip it or retry one failed item. Explain whether a lookup needs the API, the network failed, or only a different revision was found. Keep exact-hash checks for calculations and replays. [Why revisions change](https://github.com/ppy/osu/issues/37372)
 - [ ] Distinguish local, verified online, unavailable and unchecked replays at a glance. Filter confirmed results without treating unchecked pages as missing. Keep lookups limited to visible or requested plays.
-- [ ] Add **Show in folder** after replay export and test playback handoff separately for both clients.
+- [ ] Check real replay playback with both clients on Windows and with native lazer and a stable Wine wrapper on macOS and Linux. Include a running client, a missing map revision and incompatible replay formats.
 - [ ] Revalidate local availability for the suggested retry maps when files move outside Explorer. Offer recovery if a map disappeared since the last scan.
 
 ### Manage shared and borrowed libraries
 
 - [ ] Name and hide individual sources. Track every score’s source memberships, preview affected plays, and preserve shared plays if another folder still owns them.
-- [ ] Let players review and undo account links, including reassignment of pinned goals and saved searches when a name is linked to an ID.
+- [ ] Offer a manual conflict review when two pins for the same attempt carry different notes or a saved username maps to multiple IDs. Keep ambiguous names separate.
 - [ ] Add a local-only preference covering automatic profile lookups, replays and beatmap recovery.
-- [ ] Show newly repaired maps by source after a rescan. Retry just failed sources and cancel safely between folders. Share validation of repeated map folders and remeasure against the four-source baseline of 59.4 seconds.
+- [ ] Show newly repaired maps by source after a rescan and offer a single action to retry failed folders.
 
 ## Experiments
 
@@ -22,6 +22,13 @@
 - [ ] Compare two periods on shared revisions with matching rules, mods and rates. Show sample overlap and PP and accuracy changes next to the ordinary averages. Suppress conclusions for thin samples. [osu-stats comparison](https://github.com/marcel4277/osu-stats)
 - [ ] Try jumping to a first miss or looping a break from a verified replay in one ruleset. Validate the timestamp against playback and measure time to find a mistake. [Kumori](https://github.com/Lorenso0/Kumori) and [Rewind](https://github.com/abstrakt8/rewind)
 - [ ] Pilot a portable archive of selected history, images, preferences, saved searches and retry lists. Exclude credentials, preview restores and verify score counts, goals and duplicate links on a second PC. [osu! local profiles backup history](https://github.com/jonathant09/osu-local-profiles/blob/main/CHANGELOG.md#1220)
+
+## Completed in 0.10.0
+
+- [x] Offer **Show in folder** after an export and remember optional automatic reveal.
+- [x] Add account link previews, editing, removal and undo. Follow exact scores for pinned goals and move unambiguous saved name searches reversibly.
+- [x] Share map indexing across connected installations. Recheck performance on four sources, including media indexed from a lazer-only selection.
+- [x] Show recent comfort and retry ceilings by speed and difficulty group, with a map count for each estimate.
 
 ## Completed in 0.9.0
 
@@ -42,7 +49,7 @@
 - [x] Add an accessible export button to cards and details with a verified local replay.
 - [x] Export the complete original `.osr` file without changing the source, including lazer extensions.
 - [x] Remember a default export folder, prompt on the first export if unset, and avoid overwriting existing exports.
-- [ ] Offer **Open in osu!** as a separate optional action; verify launch support for each client before choosing a default playback flow.
+- [x] Offer **Open in osu!** using the system .osr association or a player-selected launcher. Include per-replay choice and preserve the export if launch fails.
 - [x] Offer an explicit download action for an available online replay and handle authentication or unavailable downloads.
 - [x] Cache the lazer replay-reference index and refresh when the database changes; check visible scores in background threads and revalidate before export.
 - [x] Test older retained replays, merged copies, missing map files, missing replay files, mismatched replay data, and preservation of lazer extensions.
@@ -75,13 +82,14 @@
 - [x] Offer a default 2026 lazer-rules Rust calculator alongside preserved rosu-pp results, with background calculation progress and incremental score updates.
 - [x] Group players by verified account ID and unique case-insensitive username matches across stable/lazer; share identity filtering with progression.
 
-- [ ] Add bounded parallel workers for first-run map difficulty, stars, actual PP, and PP-if-FC calculations. Keep CPU capacity available for the interface and other applications.
-- [ ] Share difficulty results for identical map revisions, rulesets, mods, and custom rate settings so several plays do not repeat the same expensive work.
-- [ ] Deduplicate calculations queued at the same time and persist completed results in batches through a single database writer.
-- [ ] Prioritize visible scores, then finish the remaining library in the background.
-- [ ] Add progress, cancellation, pause/resume, and restart recovery for long first imports and calculator updates.
-- [ ] Profile large-library first runs and measure UI responsiveness while checking for updates, decoding maps, calculating stars, and calculating actual/FC PP.
+- [x] Add bounded parallel workers for first-run map difficulty, stars, actual PP, and PP-if-FC calculations. Keep CPU capacity available for the interface and other applications.
+- [x] Share difficulty results for identical map revisions, rulesets, mods, and custom rate settings so several plays do not repeat the same expensive work.
+- [x] Deduplicate calculations queued at the same time and persist completed results in batches through a single database writer.
+- [x] Prioritize visible scores, then finish the remaining library in the background.
+- [x] Add progress, cancellation, pause/resume, and restart recovery for long first imports and calculator updates.
+- [x] Profile large-library first runs and measure UI responsiveness while checking for updates, decoding maps, calculating stars, and calculating actual/FC PP.
 - [x] Move search, filtering, sorting, summaries, progression aggregation, and paging into a background worker; debounce typing and ignore stale replies.
-- [ ] Consider indexed SQLite queries for libraries too large to comfortably keep in memory.
+- [x] Evaluate indexed SQLite paging. Keep the background search worker and stable row index for the current library size.
+- [ ] Revisit database paging at 250,000+ scores, measuring startup memory, first result and filter latency on lower-memory machines.
 
-Imports and calculations already run outside the UI thread. Per-map calculations within an import are currently sequential; broader parallel calculation is planned rather than implemented.
+See [incremental imports](docs/scan-performance.md) for the worker limits, durable checkpoints and profiling procedure.

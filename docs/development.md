@@ -43,9 +43,17 @@ cargo test --manifest-path src-tauri/Cargo.toml --no-default-features
 npm run tauri -- build --debug --no-bundle
 ```
 
+## Replay handoff
+
+The packaged release targets Windows x64. On Linux and macOS source builds, place a native executable named `node` and platform-appropriate Realm dependencies beside the reader scripts in the runtime directory. A Microsoft Windows binary cannot replace that runtime.
+
+The system choice uses the desktop `.osr` handler. Launchers are picked in a native dialog and stored in the local app database. Only an unchanged, recently exported file can be handed off. A chosen executable gets one absolute path argument without shell interpolation. macOS application bundles use `open -a`. A stable Wine wrapper must accept the path and translate it as needed for the selected prefix. See [lazer’s desktop handler](https://github.com/ppy/osu/blob/master/osu.Desktop/Program.cs), [stable file associations](https://github.com/ppy/osu-stable-issues/issues/1277) and [Linux registration reports](https://github.com/ppy/osu/discussions/38330).
+
+Manual release coverage should include a running and a closed client, Unicode paths with spaces, an unavailable launcher, missing map revisions, and a failed handoff followed by Show in folder. Separate dispatch success from successful playback in the game.
+
 ## Source import and identity
 
-Unchanged sources are skipped using source fingerprints. Changed stable databases are parsed once and compared against a hash set of known records before map resolution or calculation. Lazer uses source GUIDs and score-input fingerprints to avoid recalculating unchanged plays.
+See [incremental imports](scan-performance.md) for scan recovery, worker limits and benchmark methods. Unchanged sources are skipped using source fingerprints. Changed stable databases are parsed once and compared against a hash set of known records before map resolution or calculation. Lazer uses source GUIDs and score-input fingerprints to avoid recalculating unchanged plays.
 
 The configured folder list is persisted in the app database. Fingerprints are scoped to normalized client/folder identities; the original single-install settings are migrated automatically. Stable custom Songs paths remain attached to their own install. Artwork and replay references retain alternate copies across installs. Removing a folder stops future scans of that path and preserves imported history. Exact reimported lazer results can be linked across differing GUIDs only when player identity, timestamp, ruleset, gameplay semantics, judgments, score, combo, and mod settings match.
 

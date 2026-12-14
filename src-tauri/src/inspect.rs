@@ -5,6 +5,38 @@ fn main() {
         eprintln!("Usage: inspect-library <app-owned-cache.sqlite> <stable-folder> [songs-folder]");
         std::process::exit(2);
     }
+    if args[1] == "--scan-all" {
+        let path = PathBuf::from(&args[2]);
+        let c = score_explorer::library::db_for_inspection(&path).expect("open cache");
+        let sources = score_explorer::sources::list(&c).expect("read source configuration");
+        let ctl = score_explorer::scan::Controller::default();
+        let outcome = ctl
+            .run(&path, Some(sources), false)
+            .expect("scan connected sources");
+        let l = outcome.library;
+        println!(
+            "{} folders, {} scores, {} new, {} calculated, unchanged {}, {} ms",
+            outcome.completed,
+            l.scores.len(),
+            l.new_scores,
+            l.calculated,
+            l.source_unchanged,
+            l.scan_ms
+        );
+        if !outcome.errors.is_empty() {
+            eprintln!("{}", outcome.errors.join(" / "));
+            std::process::exit(1);
+        }
+        return;
+    }
+    if args[1] == "--scores-json" {
+        let data =
+            score_explorer::library::load(&PathBuf::from(&args[2])).expect("read cached scores");
+        let mut buffer = std::io::BufWriter::new(std::io::stdout().lock());
+        serde_json::to_writer(&mut buffer, &data.scores).expect("serialize scores");
+        std::io::Write::flush(&mut buffer).expect("write scores");
+        return;
+    }
     if args[1] == "--refresh-player" {
         let identity = score_explorer::player_profiles::refresh(
             &PathBuf::from(&args[2]),
@@ -68,7 +100,13 @@ fn main() {
         loop {
             let s = ctl.status();
             if !s.running {
-                println!("{}", s.message);
+                println!(
+                    "{} · {} workers · {} difficulty calculations",
+                    s.message, s.workers, s.difficulty_calculations
+                );
+                if s.phase == score_explorer::calculators::Phase::Failed {
+                    std::process::exit(1);
+                }
                 break;
             }
             if tick % 50 == 0 {

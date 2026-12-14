@@ -54,6 +54,31 @@ export function writeRetryLists(lists: RetryLists, storage?: Storage): boolean {
   }
 }
 
+// Only move a goal when its original score is present on both sides of a
+// manual link change. A shared alias alone never transfers a player's notes.
+export function reassignRetryPins(lists: RetryLists, before: Score[], after: Score[]): RetryLists {
+  const wanted = new Set(Object.values(lists).flatMap((l) => l.pins.map((p) => p.scoreId)));
+  if (!wanted.size) return lists;
+  const oldScores = new Map(before.filter((s) => wanted.has(s.id)).map((s) => [s.id, s]));
+  const next = { ...lists };
+  for (const score of after) {
+    const old = oldScores.get(score.id);
+    if (!old || playerKey(old) === playerKey(score) || old.mode !== score.mode) continue;
+    const source = retryScope(playerKey(old), String(old.mode), false);
+    const target = retryScope(playerKey(score), String(score.mode), false);
+    const origin = next[source];
+    const pin = origin?.pins.find((p) => p.scoreId === old.id && p.key === attemptKey(old));
+    if (!pin) continue;
+    const destination = next[target] ?? emptyRetryList;
+    const key = attemptKey(score);
+    // Preserve both original notes if the destination already has this goal.
+    if (destination.pins.some((p) => p.key === key)) continue;
+    next[source] = { ...origin, pins: origin.pins.filter((p) => p !== pin) };
+    next[target] = { ...destination, pins: [...destination.pins, { ...pin, key }] };
+  }
+  return next;
+}
+
 export function pinRetry(lists: RetryLists, score: Score, sample: boolean): RetryLists {
   const scope = retryScope(playerKey(score), String(score.mode), sample);
   const list = lists[scope] ?? emptyRetryList;

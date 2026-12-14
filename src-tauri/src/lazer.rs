@@ -63,6 +63,8 @@ struct Row {
     legacy_score: Option<u64>,
     accuracy: f64,
 }
+pub(crate) const NODE: &str = if cfg!(windows) { "node.exe" } else { "node" };
+
 pub(crate) fn runtime() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let candidates = [
@@ -79,7 +81,7 @@ pub(crate) fn runtime() -> Result<PathBuf, String> {
             None::<PathBuf>
         }
     };
-    candidates.into_iter().chain(development).find(|p|p.join("node.exe").is_file()&&p.join("import-lazer.cjs").is_file()).ok_or_else(||"The lazer reader runtime is missing. Keep Score Explorer.runtime next to the application.".into())
+    candidates.into_iter().chain(development).find(|p|p.join(NODE).is_file()&&p.join("import-lazer.cjs").is_file()).ok_or_else(||"The lazer reader runtime is missing. Keep Score Explorer.runtime next to the application.".into())
 }
 pub(crate) fn snapshot(source: &Path, target: &Path) -> Result<(), String> {
     let mut options = fs::OpenOptions::new();
@@ -296,10 +298,31 @@ pub(crate) fn recover(
 }
 pub fn import(path: &Path, root: &Path, force: bool) -> Result<Library, String> {
     let started = std::time::Instant::now();
+    let control = crate::scan::Controller::default();
+    scan_into(path, root, force, &mut crate::scan::Session::new(&control)?)?.project(path, started)
+}
+
+pub(crate) fn scan_into(
+    path: &Path,
+    root: &Path,
+    force: bool,
+    session: &mut crate::scan::Session<'_>,
+) -> Result<crate::scan::Stats, String> {
+    use rayon::prelude::*;
     let source = root.join("client.realm");
     let fingerprint = format!("{ENGINE}|{ADAPTER}|{}", library::stamp(&source)?);
     let mut c = library::db(path)?;
     let install = crate::sources::scope(&c, "lazer", root)?;
+    if session.index.is_none() {
+        // Interactive imports already have a configured source. The standalone
+        // inspection command also supports a new cache with no configured roots.
+        if crate::sources::list(&c)?
+            .iter()
+            .any(|s| s.kind == "lazer" && Path::new(&s.root) == root)
+        {
+            session.ensure_index(&mut c, path, root, &root.join("Songs"), 0, force)?;
+        }
+    }
     let previous: Option<String> = c
         .query_row(
             "SELECT data FROM metadata WHERE key=?1",
@@ -309,19 +332,19 @@ pub fn import(path: &Path, root: &Path, force: bool) -> Result<Library, String> 
         .optional()
         .map_err(|e| e.to_string())?;
     if !force && previous.as_deref() == Some(&fingerprint) {
-        let mut l = library::load(path)?;
-        l.source_unchanged = true;
-        l.unchanged = l.scores.len();
-        l.scan_ms = started.elapsed().as_millis();
-        return Ok(l);
+        return Ok(crate::scan::Stats {
+            skipped: true,
+            ..Default::default()
+        });
     }
+    session.control.checkpoint("Reading lazer snapshot", 0, 0)?;
     let runtime = runtime()?;
     let scratch = path.parent().unwrap().join("lazer-import");
     fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
     let snapshot_path = scratch.join("snapshot.realm");
     let export_path = scratch.join("scores.json");
     snapshot(&source, &snapshot_path)?;
-    let mut command = Command::new(runtime.join("node.exe"));
+    let mut command = Command::new(runtime.join(NODE));
     command
         .arg(runtime.join("import-lazer.cjs"))
         .arg(&snapshot_path)
@@ -353,13 +376,19 @@ pub fn import(path: &Path, root: &Path, force: bool) -> Result<Library, String> 
             .collect::<Result<_, _>>()
             .map_err(|e| e.to_string())?
     };
-    let tx = c.transaction().map_err(|e| e.to_string())?;
     let mut calculated = 0;
     let mut unchanged = 0;
     let mut new_scores = 0;
-    let mut maps: HashMap<String, Option<rosu_pp::Beatmap>> = HashMap::new();
-    let mut diffs: HashMap<String, Option<rosu_pp::any::DifficultyAttributes>> = HashMap::new();
-    for row in &exported.rows {
+    let mut jobs = HashMap::new();
+    let mut artwork = Vec::new();
+    let mut updates = Vec::new();
+    let mut inputs = Vec::new();
+    for (i, row) in exported.rows.iter().enumerate() {
+        if i % 256 == 0 {
+            session
+                .control
+                .checkpoint("Matching lazer scores", i, exported.rows.len())?;
+        }
         if row.mode > 3 {
             continue;
         }
@@ -379,32 +408,24 @@ pub fn import(path: &Path, root: &Path, force: bool) -> Result<Library, String> 
         ]))
         .unwrap();
         let input_key = format!("lazer-input:{id}");
-        let saved: Option<String> = tx
-            .query_row(
-                "SELECT data FROM metadata WHERE key=?1",
-                [&input_key],
-                |r| r.get(0),
-            )
+        let saved: Option<String> = c
+            .prepare_cached("SELECT data FROM metadata WHERE key=?1")
+            .map_err(|e| e.to_string())?
+            .query_row([&input_key], |r| r.get(0))
             .optional()
             .map_err(|e| e.to_string())?;
         if !force
             && known.contains_key(&id)
             && saved.as_deref().is_some_and(|old| same_inputs(old, &input))
         {
-            tx.execute(
-                "INSERT OR REPLACE INTO metadata VALUES(?1,?2)",
-                params![input_key, input],
-            )
-            .map_err(|e| e.to_string())?;
+            if saved.as_deref() != Some(&input) {
+                inputs.push((input_key, input));
+            }
             let mut old: Score = serde_json::from_str(&known[&id]).map_err(|e| e.to_string())?;
             let image =
                 safe_store_file(root, &row.artwork).map(|p| p.to_string_lossy().to_string());
             if let Some(image) = &image {
-                tx.execute(
-                    "INSERT OR REPLACE INTO score_artwork VALUES(?1,?2,?3)",
-                    params![id, install, image],
-                )
-                .map_err(|e| e.to_string())?;
+                artwork.push((id.clone(), image.clone()));
             }
             if old.player != row.player
                 || old.player_id != row.player_id
@@ -423,11 +444,7 @@ pub fn import(path: &Path, root: &Path, force: bool) -> Result<Library, String> 
                 old.mapper = row.mapper.clone();
                 old.solo_online_id = row.online_id.clone();
                 old.has_artwork = image.is_some();
-                tx.execute(
-                    "INSERT OR REPLACE INTO scores VALUES(?1,?2,?3)",
-                    params![id, serde_json::to_string(&old).unwrap(), image],
-                )
-                .map_err(|e| e.to_string())?;
+                updates.push((old, image));
             }
             unchanged += 1;
             continue;
@@ -504,79 +521,127 @@ pub fn import(path: &Path, root: &Path, force: bool) -> Result<Library, String> 
         };
         let image = safe_store_file(root, &row.artwork).map(|p| p.to_string_lossy().to_string());
         if let Some(image) = &image {
-            tx.execute(
-                "INSERT OR REPLACE INTO score_artwork VALUES(?1,?2,?3)",
-                params![id, install, image],
-            )
-            .map_err(|e| e.to_string())?;
+            artwork.push((id.clone(), image.clone()));
         }
         score.has_artwork = image.is_some();
-        let mod_result = parsed_mods(row);
-        if !maps.contains_key(&row.map_sha) {
-            let map = safe_store_file(root, &row.map_path)
-                .and_then(|p| fs::read(p).ok())
-                .and_then(|bytes| {
-                    if !row.map_hash.is_empty()
-                        && format!("{:x}", md5::compute(&bytes)) != row.map_hash
-                    {
-                        return None;
-                    }
-                    rosu_pp::Beatmap::from_bytes(&bytes).ok()
-                });
-            maps.insert(row.map_sha.clone(), map);
+        inputs.push((input_key, input));
+        jobs.entry((&row.map_sha, &row.map_hash))
+            .or_insert_with(Vec::new)
+            .push((row, score, image));
+    }
+    let total = jobs.len();
+    let mut groups = jobs.into_values();
+    let mut done = 0;
+    loop {
+        let batch: Vec<_> = groups.by_ref().take(256).collect();
+        if batch.is_empty() {
+            break;
         }
-        if let Err(e) = &mod_result {
-            score.status = e.clone();
-        } else if score.mods & (128 | 2048 | 8192) != 0 {
-            score.status = "Unranked automation mod; PP unavailable".into();
-        } else if let (Some(map), Ok(mods)) =
-            (maps.get(&row.map_sha).and_then(Option::as_ref), mod_result)
-        {
-            let diff_key = format!("{}:{}:{}:{}", row.map_sha, row.mode, row.legacy, row.mods);
-            let a = diffs
-                .entry(diff_key)
-                .or_insert_with(|| attrs(map, row, mods.clone()));
-            if let Some(a) = a {
-                score.max_combo = Some(a.max_combo());
-                score.stars = Some(a.stars());
-                if library::complete(a, &score) {
-                    score.fc = score.misses == 0 && score.combo == a.max_combo();
-                    let actual = perf(a.clone(), &score, row, mods.clone(), false);
-                    let mut fc = score.clone();
-                    fc.misses = 0;
-                    fc.combo = a.max_combo();
-                    match a {
-                        rosu_pp::any::DifficultyAttributes::Catch(attrs) => {
-                            fc.n300 = attrs.n_fruits;
-                            fc.n100 = attrs.n_droplets;
+        session
+            .control
+            .checkpoint("Calculating lazer maps", done, total)?;
+        done += batch.len();
+        let computed: Vec<_> = session.pool.install(|| {
+            batch
+                .into_par_iter()
+                .map(|attempts| {
+                    let map = attempts.iter().find_map(|(row, _, _)| {
+                        safe_store_file(root, &row.map_path)
+                            .and_then(|p| fs::read(p).ok())
+                            .and_then(|bytes| {
+                                if !row.map_hash.is_empty()
+                                    && format!("{:x}", md5::compute(&bytes)) != row.map_hash
+                                {
+                                    return None;
+                                }
+                                rosu_pp::Beatmap::from_bytes(&bytes).ok()
+                            })
+                    });
+                    let mut diffs = HashMap::new();
+                    let mut rows = Vec::with_capacity(attempts.len());
+                    for (row, mut score, image) in attempts {
+                        let mod_result = parsed_mods(row);
+                        if let Err(e) = &mod_result {
+                            score.status = e.clone();
+                        } else if score.mods & (128 | 2048 | 8192) != 0 {
+                            score.status = "Unranked automation mod; PP unavailable".into();
+                        } else if let (Some(map), Ok(mods)) = (map.as_ref(), mod_result) {
+                            let diff_key = (row.mode, row.legacy, row.mods.to_string());
+                            let a = diffs
+                                .entry(diff_key)
+                                .or_insert_with(|| attrs(map, row, mods.clone()));
+                            if let Some(a) = a {
+                                score.max_combo = Some(a.max_combo());
+                                score.stars = Some(a.stars());
+                                if library::complete(a, &score) {
+                                    score.fc = score.misses == 0 && score.combo == a.max_combo();
+                                    let actual = perf(a.clone(), &score, row, mods.clone(), false);
+                                    let mut fc = score.clone();
+                                    fc.misses = 0;
+                                    fc.combo = a.max_combo();
+                                    match a {
+                                        rosu_pp::any::DifficultyAttributes::Catch(attrs) => {
+                                            fc.n300 = attrs.n_fruits;
+                                            fc.n100 = attrs.n_droplets;
+                                        }
+                                        rosu_pp::any::DifficultyAttributes::Mania(_) => {
+                                            fc.n_geki += score.misses
+                                        }
+                                        _ => fc.n300 += score.misses,
+                                    }
+                                    let estimate = perf(a.clone(), &fc, row, mods, true);
+                                    if actual.is_finite() && estimate.is_finite() {
+                                        score.pp = Some(actual);
+                                        score.fc_pp = Some(estimate);
+                                        score.status = "Ready".into();
+                                    }
+                                } else {
+                                    score.status =
+                                        "Incomplete play or judgments do not match the map".into();
+                                }
+                            } else {
+                                score.status = "Map calculation or conversion unavailable".into();
+                            }
                         }
-                        rosu_pp::any::DifficultyAttributes::Mania(_) => fc.n_geki += score.misses,
-                        _ => fc.n300 += score.misses,
+                        rows.push((score, image));
                     }
-                    let estimate = perf(a.clone(), &fc, row, mods, true);
-                    if actual.is_finite() && estimate.is_finite() {
-                        score.pp = Some(actual);
-                        score.fc_pp = Some(estimate);
-                        score.status = "Ready".into();
-                        calculated += 1;
-                    }
-                } else {
-                    score.status = "Incomplete play or judgments do not match the map".into();
-                }
-            } else {
-                score.status = "Map calculation or conversion unavailable".into();
-            }
+                    rows
+                })
+                .collect()
+        });
+        for row in computed.into_iter().flatten() {
+            calculated += usize::from(row.0.pp.is_some());
+            updates.push(row);
         }
-        tx.execute(
-            "INSERT OR REPLACE INTO scores VALUES(?1,?2,?3)",
-            params![id, serde_json::to_string(&score).unwrap(), image],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.execute(
-            "INSERT OR REPLACE INTO metadata VALUES(?1,?2)",
-            params![input_key, input],
-        )
-        .map_err(|e| e.to_string())?;
+    }
+    session
+        .control
+        .checkpoint("Saving lazer scores", total, total)?;
+    if format!("{ENGINE}|{ADAPTER}|{}", library::stamp(&source)?) != fingerprint {
+        return Err("client.realm changed during calculation. Retry after saving finishes".into());
+    }
+    let tx = c.transaction().map_err(|e| e.to_string())?;
+    for (id, image) in artwork {
+        tx.prepare_cached("INSERT OR REPLACE INTO score_artwork VALUES(?1,?2,?3)")
+            .map_err(|e| e.to_string())?
+            .execute(params![id, install, image])
+            .map_err(|e| e.to_string())?;
+    }
+    for (score, image) in updates {
+        tx.prepare_cached("INSERT OR REPLACE INTO scores VALUES(?1,?2,?3)")
+            .map_err(|e| e.to_string())?
+            .execute(params![
+                score.id,
+                serde_json::to_string(&score).map_err(|e| e.to_string())?,
+                image
+            ])
+            .map_err(|e| e.to_string())?;
+    }
+    for (key, input) in inputs {
+        tx.prepare_cached("INSERT OR REPLACE INTO metadata VALUES(?1,?2)")
+            .map_err(|e| e.to_string())?
+            .execute(params![key, input])
+            .map_err(|e| e.to_string())?;
     }
     crate::sources::remember(&tx, "lazer", root, None)?;
     tx.execute(
@@ -598,14 +663,14 @@ pub fn import(path: &Path, root: &Path, force: bool) -> Result<Library, String> 
     }
     tx.commit().map_err(|e| e.to_string())?;
     rebuild_links(path)?;
-    let mut l = library::load(path)?;
-    l.calculated = calculated;
-    l.unchanged = unchanged;
-    l.new_scores = new_scores;
-    l.scan_ms = started.elapsed().as_millis();
     let _ = fs::remove_file(snapshot_path);
     let _ = fs::remove_file(export_path);
-    Ok(l)
+    Ok(crate::scan::Stats {
+        calculated,
+        unchanged,
+        new_scores,
+        ..Default::default()
+    })
 }
 fn date_ms(s: &Score) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(&s.date)

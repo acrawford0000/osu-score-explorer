@@ -246,14 +246,21 @@
             stay off the suggestions list. A manual limit can lower the ceiling or provide one where
             the history is sparse.
           </p>
-          {#if calibrated.length}
-            <ul>
-              {#each calibrated as band}
-                <li>{band.label} · {band.maps} maps · up to {difficultyLabel(band.ceiling!)}</li>
-              {/each}
-            </ul>
-          {/if}
         </details>
+        {#if calibrated.length}
+          <div class="recent-form" aria-label="Recent form">
+            {#each calibrated as band (band)}
+              <div>
+                <span>{band.label} · {band.maps} maps</span>
+                <span
+                  ><strong>{difficultyLabel(band.comfortable!)}</strong> comfortable · up to {difficultyLabel(
+                    Math.min(band.ceiling!, list.maxStars ?? Infinity),
+                  )}</span
+                >
+              </div>
+            {/each}
+          </div>
+        {/if}
         {#if suggestions.length}
           <ol class="retry-items">
             {#each suggestions as item (item.score.id)}
@@ -478,9 +485,21 @@
   .retry-details p {
     margin-top: 8px;
   }
-  .retry-details ul {
-    margin-bottom: 0;
-    padding-left: 20px;
+  .recent-form {
+    border-block: 1px solid var(--border);
+    padding: 9px 0;
+    font-size: 0.8rem;
+    line-height: 1.6;
+    color: var(--muted);
+  }
+  .recent-form > div {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    column-gap: 10px;
+  }
+  .recent-form strong {
+    color: var(--accent);
   }
   .retry-items {
     list-style: none;

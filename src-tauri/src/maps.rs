@@ -1,4 +1,5 @@
-use crate::{library, sources};
+use crate::{library, scan::Session, sources};
+use rayon::prelude::*;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -89,12 +90,24 @@ pub(crate) fn parse(root: &Path, file: &Path, bytes: &[u8]) -> LocalMap {
         background: image,
     }
 }
-fn collect(root: &Path, files: &mut HashMap<PathBuf, PathBuf>, warnings: &mut Vec<String>) {
+fn collect(
+    root: &Path,
+    files: &mut HashMap<PathBuf, PathBuf>,
+    warnings: &mut Vec<String>,
+    session: &Session<'_>,
+) -> Result<(), String> {
     let Ok(root) = root.canonicalize() else {
-        return;
+        return Ok(());
     };
     let mut dirs = vec![root.clone()];
+    let mut visited = 0;
     while let Some(dir) = dirs.pop() {
+        if visited % 256 == 0 {
+            session
+                .control
+                .checkpoint("Finding beatmaps", files.len(), 0)?;
+        }
+        visited += 1;
         let Ok(entries) = fs::read_dir(&dir) else {
             warnings.push(format!("Cannot read map folder {}", dir.display()));
             continue;
@@ -118,6 +131,7 @@ fn collect(root: &Path, files: &mut HashMap<PathBuf, PathBuf>, warnings: &mut Ve
             }
         }
     }
+    Ok(())
 }
 // No map bytes, backgrounds or audio are copied. Only hashes, metadata and paths persist.
 pub fn refresh(
@@ -126,6 +140,24 @@ pub fn refresh(
     current_songs: &Path,
     since: i64,
     force: bool,
+) -> Result<Index, String> {
+    let ctl = crate::scan::Controller::default();
+    refresh_shared(
+        c,
+        current_root,
+        current_songs,
+        since,
+        force,
+        &Session::new(&ctl)?,
+    )
+}
+pub(crate) fn refresh_shared(
+    c: &mut Connection,
+    current_root: &Path,
+    current_songs: &Path,
+    since: i64,
+    force: bool,
+    session: &Session<'_>,
 ) -> Result<Index, String> {
     schema(c)?;
     let mut roots = HashSet::new();
@@ -140,6 +172,7 @@ pub fn refresh(
     }
     for source in sources::list(c)? {
         if source.kind == "stable" {
+            roots.insert(PathBuf::from(&source.root).join("Songs"));
             roots.insert(
                 source
                     .songs
@@ -167,17 +200,15 @@ pub fn refresh(
     });
     roots.dedup();
     for root in roots {
-        collect(&root, &mut files, &mut warnings);
+        collect(&root, &mut files, &mut warnings, session)?;
     }
     if let Ok(mut q) = c.prepare("SELECT source_key,path,data FROM map_locations") {
         let lazer: HashMap<_, _> = sources::list(c)?
             .into_iter()
             .filter(|s| s.kind == "lazer")
-            .map(|s| {
-                (
-                    sources::key("lazer", Path::new(&s.root)),
-                    PathBuf::from(s.root).join("files"),
-                )
+            .filter_map(|s| {
+                let root = PathBuf::from(&s.root).join("files").canonicalize().ok()?;
+                Some((sources::key("lazer", Path::new(&s.root)), root))
             })
             .collect();
         if let Ok(rows) = q.query_map([], |r| {
@@ -187,16 +218,20 @@ pub fn refresh(
                 r.get::<_, String>(2)?,
             ))
         }) {
-            for (key, file, data) in rows.flatten() {
+            for (i, (key, file, data)) in rows.flatten().enumerate() {
+                if i % 512 == 0 {
+                    session.control.checkpoint("Checking lazer files", i, 0)?;
+                }
                 if let Some(root) = lazer.get(&key)
-                    && let Some(file) = safe_file(root, Path::new(&file))
-                    && let Ok(root) = root.canonicalize()
+                    && let Ok(file) = Path::new(&file).canonicalize()
+                    && file.starts_with(root)
+                    && file.is_file()
                 {
                     media.insert(
                         file.clone(),
                         serde_json::from_str(&data).unwrap_or_default(),
                     );
-                    files.insert(file, root);
+                    files.insert(file, root.clone());
                 }
             }
         }
@@ -216,57 +251,90 @@ pub fn refresh(
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(0)
         + 1;
-    let mut touched = HashSet::new();
-    let mut seen = HashSet::new();
-    let tx = c.transaction().map_err(|e| e.to_string())?;
-    for (file, root) in files {
-        let path = file.to_string_lossy().to_string();
-        seen.insert(path.clone());
-        let Ok(stamp) = library::stamp(&file) else {
-            continue;
-        };
-        let fingerprint = format!(
-            "maps-1:{stamp}:{}",
-            media
-                .get(&file)
-                .map(serde_json::Value::to_string)
-                .unwrap_or_default()
+    let mut seen = HashSet::with_capacity(files.len());
+    let mut files: Vec<_> = files.into_iter().collect();
+    // Adjacent difficulties usually live together. Avoid random seeks on HDDs.
+    files.sort_unstable_by(|a, b| a.0.as_os_str().cmp(b.0.as_os_str()));
+    // Compare stamps on worker threads. No SQLite write lock during filesystem work.
+    for (chunk_no, chunk) in files.chunks(1024).enumerate() {
+        session
+            .control
+            .checkpoint("Checking map revisions", chunk_no * 1024, files.len())?;
+        seen.extend(
+            chunk
+                .iter()
+                .map(|(file, _)| file.to_string_lossy().into_owned()),
         );
-        if !force
-            && old.get(&path).is_some_and(|(s, _, present, base)| {
-                s == &fingerprint && *present && *base == root.to_string_lossy()
-            })
-        {
+        let batch: Vec<_> = session.pool.install(|| {
+            chunk
+                .par_iter()
+                .filter_map(|(file, root)| {
+                    let path = file.to_string_lossy();
+                    let stamp = library::stamp(file).ok()?;
+                    let fingerprint = format!(
+                        "maps-1:{stamp}:{}",
+                        media
+                            .get(file)
+                            .map(serde_json::Value::to_string)
+                            .unwrap_or_default()
+                    );
+                    if !force
+                        && old.get(path.as_ref()).is_some_and(|(s, _, present, base)| {
+                            s == &fingerprint && *present && *base == root.to_string_lossy()
+                        })
+                    {
+                        return None;
+                    }
+                    if !fs::metadata(file).is_ok_and(|m| m.len() <= 20_000_000) {
+                        return None;
+                    }
+                    let bytes = fs::read(file).ok()?;
+                    if library::stamp(file).ok().as_deref() != Some(&stamp) {
+                        return None;
+                    }
+                    let mut map = parse(root, file, &bytes);
+                    if let Some(extra) = media.get(file) {
+                        map.audio = extra["audio"].as_str().map(String::from);
+                        map.background = extra["background"].as_str().map(String::from);
+                    }
+                    Some((path.into_owned(), fingerprint, map))
+                })
+                .collect()
+        });
+        if batch.is_empty() {
             continue;
         }
-        if !fs::metadata(&file).is_ok_and(|m| m.len() <= 20_000_000) {
-            continue;
+        // Persist finished chunks even if indexing is interrupted. Publish the
+        // generation with each chunk so every source sees changes on restart.
+        let tx = c.transaction().map_err(|e| e.to_string())?;
+        let mut touched = HashSet::new();
+        let mut write = tx
+            .prepare_cached("INSERT OR REPLACE INTO beatmap_files VALUES(?1,?2,?3,?4,?5,1)")
+            .map_err(|e| e.to_string())?;
+        for (path, fingerprint, map) in batch {
+            touched.insert(map.hash.clone());
+            if let Some((_, hash, _, _)) = old.get(&path) {
+                touched.insert(hash.clone());
+            }
+            write
+                .execute(params![
+                    path,
+                    map.root,
+                    fingerprint,
+                    map.hash,
+                    serde_json::to_string(&map).map_err(|e| e.to_string())?
+                ])
+                .map_err(|e| e.to_string())?;
         }
-        let Ok(bytes) = fs::read(&file) else { continue };
-        if library::stamp(&file).ok().as_deref() != Some(&stamp) {
-            continue;
-        }
-        let mut map = parse(&root, &file, &bytes);
-        if let Some(extra) = media.get(&file) {
-            map.audio = extra["audio"].as_str().map(String::from);
-            map.background = extra["background"].as_str().map(String::from);
-        }
-        touched.insert(map.hash.clone());
-        if let Some((_, hash, _, _)) = old.get(&path) {
-            touched.insert(hash.clone());
-        }
-        tx.execute(
-            "INSERT OR REPLACE INTO beatmap_files VALUES(?1,?2,?3,?4,?5,1)",
-            params![
-                path,
-                map.root,
-                fingerprint,
-                map.hash,
-                serde_json::to_string(&map).map_err(|e| e.to_string())?
-            ],
-        )
-        .map_err(|e| e.to_string())?;
+        drop(write);
+        save_changes(&tx, &touched, generation)?;
+        tx.commit().map_err(|e| e.to_string())?;
     }
+    session
+        .control
+        .checkpoint("Saving map index", files.len(), files.len())?;
+    let mut touched = HashSet::new();
+    let tx = c.transaction().map_err(|e| e.to_string())?;
     for (path, (_, hash, present, _)) in old {
         if present && !seen.contains(&path) {
             tx.execute("UPDATE beatmap_files SET present=0 WHERE path=?1", [path])
@@ -274,33 +342,12 @@ pub fn refresh(
             touched.insert(hash);
         }
     }
-    for hash in &touched {
-        tx.execute(
-            "INSERT OR REPLACE INTO beatmap_changes VALUES(?1,?2)",
-            params![hash, generation],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    if !touched.is_empty() {
-        tx.execute(
-            "INSERT OR REPLACE INTO metadata VALUES('map_index_generation',?1)",
-            [generation.to_string()],
-        )
-        .map_err(|e| e.to_string())?;
-    }
+    save_changes(&tx, &touched, generation)?;
     tx.commit().map_err(|e| e.to_string())?;
     let actual_generation = sources::value(c, "map_index_generation")
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    let changed = {
-        let mut q = c
-            .prepare("SELECT hash FROM beatmap_changes WHERE generation>?1")
-            .map_err(|e| e.to_string())?;
-        q.query_map([since], |r| r.get(0))
-            .map_err(|e| e.to_string())?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?
-    };
+    let changed = changes_since(c, since)?;
     let mut maps: HashMap<String, Vec<LocalMap>> = HashMap::new();
     let mut q = c
         .prepare("SELECT data,present FROM beatmap_files ORDER BY present DESC,path")
@@ -322,6 +369,37 @@ pub fn refresh(
         generation: actual_generation,
         warnings,
     })
+}
+fn save_changes(
+    tx: &rusqlite::Transaction<'_>,
+    touched: &HashSet<String>,
+    generation: i64,
+) -> Result<(), String> {
+    for hash in touched {
+        tx.execute(
+            "INSERT OR REPLACE INTO beatmap_changes VALUES(?1,?2)",
+            params![hash, generation],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if !touched.is_empty() {
+        tx.execute(
+            "INSERT OR REPLACE INTO metadata VALUES('map_index_generation',?1)",
+            [generation.to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn changes_since(c: &Connection, since: i64) -> Result<HashSet<String>, String> {
+    let mut q = c
+        .prepare("SELECT hash FROM beatmap_changes WHERE generation>?1")
+        .map_err(|e| e.to_string())?;
+    q.query_map([since], |r| r.get(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())
 }
 pub fn cached(c: &Connection, hash: &str) -> Result<Vec<LocalMap>, String> {
     let mut q = c
@@ -369,7 +447,20 @@ mod tests {
             ],
         )
         .unwrap();
-        let first = refresh(&mut c, &root, &root.join("Songs"), 0, false).unwrap();
+        // Importing only lazer still needs a file index for the background engine.
+        let controller = crate::scan::Controller::default();
+        let mut session = Session::new(&controller).unwrap();
+        session
+            .ensure_index(
+                &mut c,
+                &root.join("cache.sqlite"),
+                &root.join("lazer"),
+                &root.join("lazer/Songs"),
+                0,
+                false,
+            )
+            .unwrap();
+        let first = session.index.unwrap();
         let generation = first.generation;
         let map = first.maps.values().next().unwrap().first().unwrap();
         assert_eq!(map.title, "曲");

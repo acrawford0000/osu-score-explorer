@@ -1,3 +1,11 @@
+# Rust maintenance review — 0.10.0
+
+- `perf-profile-first` guided separate measurements of first imports, unchanged scans, loading, a full recalculation and checking a populated cache. The first queue implementation regressed cache checks by performing two random index lookups per score. Reading compact key tables sequentially in a read transaction and serializing borrowed tuples restored the fast path. Tests cover compatibility with persisted fingerprints.
+- `conc-rayon-par-iter` and `conc-scoped-threads` guide bounded parallel import and calculation work. A bounded channel feeds one writer. The scan waits for outstanding calculation writes before taking a fresh snapshot. The calculator validates source inputs during commit.
+- `own-arc-shared` and `async-spawn-blocking` keep desktop commands responsive during indexing, account edits and replay handoff. Paused imports wait on a condition variable without spinning. A saved calculator hold survives startup.
+- `err-result-over-panic` and `err-context-chain` preserve replay export success if the follow-up action fails. The launcher picker is native and selected paths never become a shell command.
+- `test-descriptive-names` and `test-cfg-test-module` guide coverage for restart and cancellation, changed inputs, duplicate priorities, custom rates, alias conflicts, and launcher selection. Windows desktop and core-only tests ran separately. Live mirror checks and a standalone timing benchmark remain opt-in.
+
 # Rust maintenance review — 0.9.0
 
 The download queue now saves one active batch and its exact map revisions in SQLite. The migration keeps retryable jobs at the last known destination. A legacy queue with unknown player scope is labeled in the interface. The application identifier, calculator dependencies and user library location are unchanged.

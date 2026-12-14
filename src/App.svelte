@@ -36,6 +36,9 @@
   import TrendChart from './lib/TrendChart.svelte';
   import MusicPlayer, { type Track } from './lib/MusicPlayer.svelte';
   import DownloadPanel from './lib/DownloadPanel.svelte';
+  import ReplayActions from './lib/ReplayActions.svelte';
+  import ReplaySettings from './lib/ReplaySettings.svelte';
+  import { displayReplayPath, openReplay, revealReplay } from './lib/replayActions';
   import {
     defaultFilters,
     playerKey,
@@ -53,12 +56,22 @@
     clampPage,
     playerChoices,
   } from './lib/model';
+  import { updateLinkedSearches } from './lib/accountLinks';
+  import AccountLinks from './lib/AccountLinks.svelte';
+  import { reassignRetryPins } from './lib/retry';
   import { demoScores } from './lib/demo';
   import {
     isDesktop,
     loadLibrary,
-    importStable,
-    importLazer,
+    scanLibrary,
+    scanProgress,
+    discardInterruptedImport,
+    startupRetryList,
+    controlImport,
+    controlCalculations,
+    prioritizeCalculations,
+    type QueueAction,
+    type ScanProgress,
     replayAvailability,
     exportReplay,
     connectOnlineReplays,
@@ -81,7 +94,6 @@
     startCalculations,
     selectCalculator,
     type CalculationStatus,
-    savePlayerAccount,
     refreshPlayerIdentity,
   } from './lib/backend';
   import { themes } from './lib/themes';
@@ -180,6 +192,7 @@
     importing = true;
   }
   let replayFolder = $state(read<string>('sx-replay-folder', ''));
+  let autoRevealReplay = $state(read<boolean>('sx-replay-auto-reveal', false));
   let automaticDownloads = $state(read<boolean>('sx-auto-downloads', false));
   let downloadSongs = $state(read<string>('sx-download-songs', ''));
   let apiClientId = $state(''),
@@ -188,9 +201,10 @@
   let calculator = $state('lazer');
   let calculationProgress = $state.raw<CalculationStatus | null>(null);
   let selectingCalculator = $state(false);
-  let identityId = $state(''),
-    identityName = $state(''),
-    identityAliases = $state('');
+  let progress = $state.raw<ScanProgress | null>(null);
+  let scanning = $state(false);
+  let importEpoch = 0;
+  let controlling = $state(false);
   const downloadFolders = $derived([
     ...new Set(
       (importing ? draftSources : gameSources)
@@ -217,6 +231,7 @@
   );
   let exporting = $state('');
   let exportFeedback = $state<{ id: string; text: string } | null>(null);
+  let replayExports = $state.raw(new Map<string, string>());
   let track = $state.raw<Track | null>(null);
   let loadingSong = $state(false),
     songMessage = $state('');
@@ -253,15 +268,24 @@
     years: [],
     points: [],
   });
-  let byId = $derived(new Map(scores.map((s) => [s.id, s])));
+  // Calculation patches keep row order and identity. Build the position index
+  // only for full snapshots so 1,000 patches do not rebuild 60,000 entries.
+  const importedRows = $derived(sample ? scores : (library?.scores ?? scores));
+  const positions = $derived(new Map(importedRows.map((s, i) => [s.id, i])));
+  function scoreById(id: string) {
+    const i = positions.get(id);
+    return i === undefined ? undefined : scores[i];
+  }
   let patchedScores: Score[] | null = null;
   function applyUpdates(updates: Score[]) {
     if (sample || !updates.length) return;
     const patches = new Map(updates.map((s) => [s.id, s]));
     const changed: Score[] = [];
-    const next = scores.map((s) => {
-      const patch = patches.get(s.id);
-      if (!patch) return s;
+    const next = scores.slice();
+    for (const [id, patch] of patches) {
+      const i = positions.get(id);
+      if (i === undefined) continue;
+      const s = scores[i];
       const sameEngine =
         !patch.calculationVersion ||
         patch.calculationVersion.startsWith('lazer-2026') === (calculator === 'lazer');
@@ -282,37 +306,48 @@
             playerId: s.playerId,
           };
       changed.push(updated);
-      return updated;
-    });
+      next[i] = updated;
+    }
+    if (!changed.length) return;
     if (worker) {
       patchedScores = next;
       worker.postMessage({ type: 'patch', scores: changed });
     }
     scores = next;
-    if (selected && patches.has(selected.id))
-      selected = scores.find((s) => s.id === selected!.id) || selected;
+    if (selected && patches.has(selected.id)) selected = scoreById(selected.id) || selected;
   }
   onMount(() => {
     if (!isDesktop) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
+      if (scanning) {
+        const current = await scanProgress().catch(() => null);
+        if (active && scanning && current) progress = current;
+      }
       // Progress calls drain backend updates. Wait until the initial library
       // exists so those updates cannot be consumed and overwritten at startup.
-      if (!library || sample) {
+      if (!library || sample || scanning) {
         if (active) timer = setTimeout(poll, 700);
         return;
       }
+      let delay = 700;
+      const epoch = importEpoch;
       try {
         const [status, calculations] = await Promise.all([downloadStatus(), calculationStatus()]);
         if (!active) return;
+        if (scanning || sample || epoch !== importEpoch) {
+          timer = setTimeout(poll, 350);
+          return;
+        }
         queue = status;
         calculationProgress = calculations;
+        if (calculations.updates.length >= 1000) delay = 240;
         applyUpdates([...status.updates, ...(calculator === 'lazer' ? calculations.updates : [])]);
       } catch {
         /* An older preview may not expose a queue yet. */
       }
-      if (active) timer = setTimeout(poll, 700);
+      if (active) timer = setTimeout(poll, delay);
     }
     void poll();
     return () => {
@@ -322,19 +357,31 @@
   });
   let visible = $derived(
     result.ids.flatMap((id) => {
-      const s = byId.get(id);
+      const s = scoreById(id);
       return s ? [s] : [];
     }),
   );
-  let copyScores = $derived(marked.length ? marked.flatMap((id) => byId.get(id) ?? []) : visible);
+  let copyScores = $derived(marked.length ? marked.flatMap((id) => scoreById(id) ?? []) : visible);
   let replayPageKey = $derived(
-    JSON.stringify([...new Set([...(selected ? [selected.id] : []), ...visible.map((s) => s.id)])]),
+    JSON.stringify([
+      ...new Set([
+        ...(selected ? [selected.id] : []),
+        ...(section === 'explore' ? visible.map((s) => s.id) : []),
+      ]),
+    ]),
   );
   $effect(() => {
     localStorage.setItem('sx-replay-folder', JSON.stringify(replayFolder));
+    localStorage.setItem('sx-replay-auto-reveal', JSON.stringify(autoRevealReplay));
   });
   $effect(() => {
     localStorage.setItem('sx-online-replays', JSON.stringify(onlineEnabled));
+  });
+  $effect(() => {
+    if (!isDesktop || sample || calculator !== 'lazer') return;
+    const ids: string[] = JSON.parse(replayPageKey);
+    const timer = setTimeout(() => void prioritizeCalculations(ids).catch(() => {}), 80);
+    return () => clearTimeout(timer);
   });
   $effect(() => {
     const ids: string[] = JSON.parse(replayPageKey);
@@ -493,14 +540,15 @@
     );
     return () => clearTimeout(timer);
   });
-  let players = $derived(playerChoices(scores, library?.playerAccounts));
+  let players = $derived(playerChoices(importedRows, library?.playerAccounts));
   const checkedAccounts = new Set<number>();
   async function refreshIdentity(id: number, report = false) {
     if (!isDesktop || sample || id <= 1) return;
     checkedAccounts.add(id);
     try {
+      const original = library;
       const identity = await refreshPlayerIdentity(id);
-      if (sample) return;
+      if (sample || library !== original || scanning) return;
       const ids = new Map(identity.assignments);
       const accounts = new Map(identity.accounts.map((a) => [a.id, a]));
       const selectedId = filters.player.startsWith('id:') ? Number(filters.player.slice(3)) : 0;
@@ -521,7 +569,7 @@
         const replacement = [...reassigned][0];
         if (replacement) filters.player = `id:${replacement}`;
       }
-      if (library) library = { ...library, playerAccounts: identity.accounts };
+      if (library) library = { ...library, scores, playerAccounts: identity.accounts };
       if (report) message = 'Player names refreshed from osu! profiles.';
     } catch (e) {
       if (report) error = String(e);
@@ -546,8 +594,10 @@
       }
     }
   });
-  let allMods = $derived([...new Set(scores.flatMap(modNames))].sort());
-  let modChoices = $derived([...new Set([...scores.map(scoreMods), ...allMods, 'NM'])].sort());
+  let allMods = $derived([...new Set(importedRows.flatMap(modNames))].sort());
+  let modChoices = $derived(
+    [...new Set([...importedRows.map(scoreMods), ...allMods, 'NM'])].sort(),
+  );
   let mods = $derived(
     filters.mod && !modChoices.includes(filters.mod) ? [...modChoices, filters.mod] : modChoices,
   );
@@ -599,20 +649,36 @@
     if (isDesktop) {
       busy = true;
       try {
-        library = await loadLibrary();
+        const [initial, openRetries, previous] = await Promise.all([
+          loadLibrary(),
+          startupRetryList(),
+          scanProgress(),
+        ]);
+        library = initial;
+        progress = previous;
         scores = library.scores;
         calculator = library.calculator || 'rosu';
-        if (calculator === 'lazer')
-          void startCalculations().catch((e) => {
-            error = String(e);
-          });
         if (library.gameSources) gameSources = library.gameSources;
         defaultPlayer();
-        const own = library.playerAccounts?.find((a) =>
+        const matches = library.playerAccounts?.filter((a) =>
           [a.name, ...a.aliases].some(
             (n) => n.toLowerCase() === library?.defaultPlayer?.toLowerCase(),
           ),
         );
+        const own = matches?.length === 1 ? matches[0] : undefined;
+        if (openRetries) {
+          filters.mode = '0';
+          if (own) filters.player = `id:${own.id}`;
+          else if (library.defaultPlayer) filters.player = library.defaultPlayer;
+          section = 'retry';
+        }
+        if (openRetries && gameSources.length && progress?.phase === 'idle') {
+          // A retry shortcut checks for newly played scores without initiating
+          // any optional map downloads or replacing an interrupted import.
+          await scan(false, 'both', false, false);
+        } else if (calculator === 'lazer') {
+          await startCalculations();
+        }
         if (own && !checkedAccounts.has(own.id)) void refreshIdentity(own.id);
       } catch (e) {
         error = String(e);
@@ -732,8 +798,8 @@
       exportFeedback = { id: score.id, text: String(e) };
     }
   }
-  async function downloadReplay(score: Score) {
-    if (exporting) return;
+  async function downloadReplay(score: Score, openAfter = false) {
+    if (exporting || !isDesktop || sample) return;
     exporting = score.id;
     exportFeedback = null;
     try {
@@ -741,9 +807,27 @@
       if (!folder) return;
       const destination = await exportReplay(score.id, folder, !replayIds.has(score.id));
       replayIds = new Set(replayIds).add(score.id);
-      message = `Replay saved to ${destination}`;
-      exportFeedback = { id: score.id, text: message };
+      const recent = new Map(replayExports);
+      recent.delete(score.id);
+      recent.set(score.id, destination);
+      if (recent.size > 128) {
+        const oldest = recent.keys().next();
+        if (!oldest.done) recent.delete(oldest.value);
+      }
+      replayExports = recent;
+      const saved = `Replay saved to ${displayReplayPath(destination)}`;
+      message = saved;
+      exportFeedback = { id: score.id, text: saved };
       error = '';
+      // Complete the export before asking the OS to handle it. The file stays
+      // available through both actions if the automatic handoff fails.
+      try {
+        if (openAfter) await openReplay(destination);
+        else if (autoRevealReplay) await revealReplay(destination);
+      } catch (e) {
+        error = String(e);
+        exportFeedback = { id: score.id, text: `${saved}. ${error}` };
+      }
     } catch (e) {
       error = String(e);
       exportFeedback = { id: score.id, text: error };
@@ -834,24 +918,27 @@
       selectingCalculator = false;
     }
   }
-  async function linkPlayerNames() {
-    try {
-      library = await savePlayerAccount({
-        id: Number(identityId),
-        name: identityName,
-        aliases: identityAliases
-          .split(/[,\n]/)
-          .map((v) => v.trim())
-          .filter(Boolean),
-      });
-      scores = library.scores;
-      filters.player = `id:${Number(identityId)}`;
-      message =
-        'Player names linked. Score exploration and progression now include this account’s history.';
-      error = '';
-    } catch (e) {
-      error = String(e);
+  function replaceAccounts(next: Library) {
+    // Keep the current selection only if it still identifies a single history.
+    if (filters.player && !next.scores.some((s) => playerKey(s) === filters.player)) {
+      const moved = new Set(
+        next.scores
+          .filter((s) => {
+            const old = scoreById(s.id);
+            return old && playerKey(old) === filters.player;
+          })
+          .map(playerKey),
+      );
+      filters.player = moved.size === 1 ? [...moved][0] : '';
+      if (!filters.player) message = 'Choose a player to continue with the updated account links.';
     }
+    const saved = updateLinkedSearches(scores, next.scores, localStorage);
+    retryLists = reassignRetryPins($state.snapshot(retryLists), scores, next.scores);
+    library = next;
+    scores = next.scores;
+    error = saved
+      ? ''
+      : 'Account links updated. Saved searches could not be updated in local storage.';
   }
   async function chooseDownloadSongs() {
     if (!isDesktop) return;
@@ -961,56 +1048,64 @@
       draftSources[index][which] = path;
     }
   }
-  async function scan(force = false, target: 'both' | 'stable' | 'lazer' | number = 'both') {
+  async function control(queueName: 'import' | 'calculations', action: QueueAction) {
+    controlling = true;
+    try {
+      if (queueName === 'import') {
+        if (action === 'cancel' && progress?.phase === 'interrupted')
+          await discardInterruptedImport();
+        else await controlImport(action);
+        progress = await scanProgress();
+      } else {
+        await controlCalculations(action);
+      }
+    } catch (e) {
+      error = String(e);
+    } finally {
+      controlling = false;
+    }
+  }
+  async function scan(
+    force = false,
+    target: 'both' | 'stable' | 'lazer' | number = 'both',
+    resume = false,
+    allowDownloads = true,
+  ) {
     if (queue?.running) {
       error = 'Pause beatmap downloads before starting another import.';
       return;
     }
     busy = true;
-    error = '';
+    importEpoch++;
+    scanning = true;
+    error = message = '';
     importing = false;
-    message = 'Reading changed score sources and calculating unfamiliar plays…';
-    const problems: string[] = [];
-    let latest: Library | null = null;
-    let completed = 0,
-      calculated = 0,
-      added = 0;
+    let completed = 0;
+    let cancelled = false;
     try {
       const selectedSources = $state
         .snapshot(gameSources)
         .filter((s, i) => target === 'both' || s.kind === target || i === target);
-      if (!selectedSources.length) problems.push('No matching game folders configured.');
-      for (const source of selectedSources) {
-        message = `Scanning ${completed + 1} of ${selectedSources.length}: ${source.root}`;
-        try {
-          latest =
-            source.kind === 'stable'
-              ? await importStable(source.root, source.songs, force)
-              : await importLazer(source.root, force);
-          completed++;
-          calculated += latest.calculated;
-          added += latest.newScores ?? 0;
-        } catch (e) {
-          problems.push(`${source.kind} (${source.root}): ${String(e)}`);
-        }
-      }
-    } catch (e) {
-      problems.push(String(e));
-    }
-    if (latest) {
+      if (!resume && !selectedSources.length)
+        throw new Error('No matching game folders configured.');
+      const outcome = await scanLibrary(resume ? null : selectedSources, force);
+      const latest = outcome.library;
+      completed = outcome.completed;
+      cancelled = outcome.cancelled;
       library = latest;
       scores = latest.scores;
       restoreView();
       defaultPlayer();
-      message = `Library ready · ${completed} folders checked · ${added.toLocaleString()} new scores · ${scores.length.toLocaleString()} combined scores · ${calculated.toLocaleString()} calculations saved`;
-    } else message = '';
-    error = problems.join(' ');
-    busy = false;
-    if (latest && calculator === 'lazer')
-      void startCalculations().catch((e) => {
-        error = String(e);
-      });
-    if (latest && automaticDownloads) {
+      error = outcome.errors.join(' ');
+      message = `${cancelled ? 'Import cancelled' : completed ? 'Library ready' : 'No folders imported'} · ${completed} folders checked · ${(latest.newScores ?? 0).toLocaleString()} new scores · ${scores.length.toLocaleString()} combined scores · ${latest.calculated.toLocaleString()} calculations saved`;
+    } catch (e) {
+      error = String(e);
+    } finally {
+      scanning = false;
+      progress = await scanProgress().catch(() => null);
+      busy = false;
+    }
+    if (completed && !cancelled && automaticDownloads && allowDownloads) {
       await tick();
       if (!queue?.batch?.resumable) await beginDownloads('automatic');
     }
@@ -1028,13 +1123,13 @@
 {#snippet filterSummary()}
   {@const active = criteria(filters, currentPreset.label)}
   {#if active.length}<div class="filter-chips" aria-label="Active filters">
-      {#each active as item}<button
+      {#each active as item (item)}<button
           class="button small"
           aria-label={'Remove ' + item.label}
           onclick={() => Object.assign(filters, item.patch)}>{item.label} <X size={12} /></button
         >{/each}
     </div>{/if}
-  {#each conflicts(filters) as item}
+  {#each conflicts(filters) as item (item)}
     <div class="notice" role="alert">
       <Info size={16} /><span>{item.reason}</span><button
         class="button small"
@@ -1078,7 +1173,7 @@
       onclick={() => (section = 'compare')}><Trophy size={18} />Compare players</button
     >
     <div class="nav-caption discoveries">DISCOVER</div>
-    {#each presets.slice(1) as p}<button
+    {#each presets.slice(1) as p (p.id)}<button
         class="nav-item secondary"
         class:selected-preset={section === 'explore' && filters.preset === p.id}
         onclick={() => preset(p.id)}><p.icon size={16} />{p.label}</button
@@ -1159,12 +1254,89 @@
             onclick={pauseQueue}>Pause downloads</button
           >
         </div>{/if}
-      {#if calculationProgress?.running && calculator === 'lazer'}<div class="notice" role="status">
-          <RefreshCw size={16} /><span
-            >Updating lazer PP · {calculationProgress.processed.toLocaleString()} / {calculationProgress.total.toLocaleString()}
-            scores</span
+      {#if scanning}
+        <div class="notice work-progress" role="status">
+          <RefreshCw size={16} />
+          <span>
+            {#if progress && progress.phase !== 'idle' && progress.phase !== 'interrupted'}
+              {progress.phase === 'paused'
+                ? 'Paused · '
+                : progress.phase === 'cancelling'
+                  ? 'Cancelling · '
+                  : ''}
+              Folder {Math.max(1, progress.folder)} of {progress.folders} · {progress.stage ||
+                'Starting'}
+              {#if progress.total}
+                · {number(progress.processed)} / {number(progress.total)}{/if}
+            {:else}
+              Preparing library…
+            {/if}
+          </span>
+          {#if progress?.phase === 'running' || progress?.phase === 'paused'}
+            <button
+              class="button small"
+              disabled={controlling}
+              onclick={() => control('import', progress?.phase === 'paused' ? 'resume' : 'pause')}
+              >{progress.phase === 'paused' ? 'Resume' : 'Pause'} import</button
+            >
+            <button
+              class="button small"
+              disabled={controlling}
+              onclick={() => control('import', 'cancel')}>Cancel import</button
+            >
+          {/if}
+        </div>
+      {:else if progress?.phase === 'interrupted'}
+        <div class="notice work-progress" role="status">
+          <Info size={16} /><span
+            >Import interrupted · {progress.folders} folders remaining. Saved calculations will be reused.</span
           >
-        </div>{/if}
+          <button
+            class="button small"
+            disabled={busy || sample}
+            onclick={() => scan(false, 'both', true)}>Resume import</button
+          >
+          <button
+            class="text-button"
+            disabled={busy || controlling}
+            onclick={() => control('import', 'cancel')}>Discard pending import</button
+          >
+        </div>
+      {/if}
+      {#if calculationProgress && calculator === 'lazer' && !sample && !scanning && (calculationProgress.running || ['paused', 'cancelled', 'failed'].includes(calculationProgress.phase))}
+        {@const phase = calculationProgress.phase}
+        <div class="notice work-progress" role="status">
+          <RefreshCw size={16} />
+          <span>
+            {#if phase === 'running'}
+              Updating lazer PP · {number(calculationProgress.processed)} / {number(
+                calculationProgress.total,
+              )} scores · {calculationProgress.workers} workers
+            {:else}
+              {calculationProgress.message || 'Preparing lazer calculations…'}
+            {/if}
+          </span>
+          {#if phase === 'running' || phase === 'preparing' || phase === 'paused'}
+            <button
+              class="button small"
+              disabled={controlling}
+              onclick={() => control('calculations', phase === 'paused' ? 'resume' : 'pause')}
+              >{phase === 'paused' ? 'Resume' : 'Pause'} calculations</button
+            >
+            <button
+              class="button small"
+              disabled={controlling}
+              onclick={() => control('calculations', 'cancel')}>Cancel calculations</button
+            >
+          {:else if phase === 'cancelled' || phase === 'failed'}
+            <button
+              class="button small"
+              disabled={controlling}
+              onclick={() => control('calculations', 'resume')}>Restart calculations</button
+            >
+          {/if}
+        </div>
+      {/if}
       {#if section === 'retry' || section === 'compare'}
         <div class="page-heading">
           <div>
@@ -1185,7 +1357,7 @@
           {#if section === 'retry'}
             <label
               >Player<select bind:value={filters.player} onchange={markPlayer}>
-                <option value="">Choose one player</option>{#each players as p}<option
+                <option value="">Choose one player</option>{#each players as p (p.value)}<option
                     value={p.value}>{p.label}</option
                   >{/each}
               </select></label
@@ -1228,7 +1400,7 @@
           <div class="heading-decoration"><Disc3 size={48} strokeWidth={1} /></div>
         </div>
         <div class="summary-grid">
-          {#each summary as item, i}<div class="summary">
+          {#each summary as item, i (item.label)}<div class="summary">
               <span>{item.label}</span><strong>{item.value}</strong><span class="summary-symbol"
                 >{['◉', '◇', '✧', '↗'][i]}</span
               >
@@ -1252,7 +1424,7 @@
           </div>
         {:else}
           <div class="preset-strip">
-            {#each presets as p}<button
+            {#each presets as p (p.id)}<button
                 class:chosen={filters.preset === p.id}
                 onclick={() => (filters.preset = p.id)}
                 ><p.icon size={15} />{p.label}{#if p.id === 'all'}<span
@@ -1284,7 +1456,7 @@
               aria-label="Player"
               bind:value={filters.player}
               onchange={markPlayer}
-              ><option value="">All players</option>{#each players as player}<option
+              ><option value="">All players</option>{#each players as player (player.value)}<option
                   value={player.value}>{player.label}</option
                 >{/each}</select
             ><select class="mode-filter" aria-label="Gamemode" bind:value={filters.mode}
@@ -1374,7 +1546,7 @@
                 /></label
               ><label
                 >Mods<select aria-label="Mods" bind:value={filters.mod}
-                  ><option value="">Any combination</option>{#each mods as m}<option>{m}</option
+                  ><option value="">Any combination</option>{#each mods as m (m)}<option>{m}</option
                     >{/each}</select
                 ></label
               ><label
@@ -1387,7 +1559,7 @@
                 <details class="mod-picker">
                   <summary>Choose multiple mods</summary>
                   <div>
-                    {#each allMods as m}<button
+                    {#each allMods as m (m)}<button
                         type="button"
                         class="button small"
                         aria-pressed={wantedMods.includes(m)}
@@ -1406,7 +1578,7 @@
                     e.currentTarget.value = '';
                   }}
                 >
-                  <option value="">Exclude a mod…</option>{#each allMods as m}<option
+                  <option value="">Exclude a mod…</option>{#each allMods as m (m)}<option
                       disabled={filters.excludedMods.includes(m)}>{m}</option
                     >{/each}
                 </select></label
@@ -1551,6 +1723,7 @@
           </div>
         {:else if view === 'cards'}<div class="score-grid">
             {#each visible as score, i (score.id)}{@const hits = hitBreakdown(score)}
+              {@const replayExport = replayExports.get(score.id)}
               <article class="score-card">
                 <button class="card-open" onclick={() => (selected = score)}
                   ><div class="card-art">
@@ -1628,6 +1801,11 @@
                           : 'Online replay'}</button
                     >{:else}<ArrowUpRight size={14} />{/if}
                 </div>
+                {#if replayExport && !sample}
+                  <div class="card-body">
+                    <ReplayActions path={replayExport} desktop={isDesktop} />
+                  </div>
+                {/if}
               </article>{/each}
           </div>
         {:else}
@@ -1788,8 +1966,9 @@
         <div class="analysis-controls">
           <label
             >Player<select bind:value={filters.player} onchange={markPlayer}
-              ><option value="">Choose one player</option>{#each players as player}<option
-                  value={player.value}>{player.label}</option
+              ><option value="">Choose one player</option
+              >{#each players as player (player.value)}<option value={player.value}
+                  >{player.label}</option
                 >{/each}</select
             ></label
           >
@@ -1883,7 +2062,7 @@
                   ></tr
                 ></thead
               ><tbody
-                >{#each trendPoints as p}<tr
+                >{#each trendPoints as p (p.period)}<tr
                     ><td
                       ><button
                         class="text-button"
@@ -1910,7 +2089,7 @@
             <FolderOpen size={22} />
             <h2>Sources & exports</h2>
             <p>Read scores from stable and lazer, and choose where to save replay exports.</p>
-            {#each gameSources as source, index}<div class="source-row">
+            {#each gameSources as source, index (source)}<div class="source-row">
                 <span>{source.kind === 'stable' ? 'Stable' : 'Lazer'}</span><code
                   >{source.root}</code
                 ><button class="text-button" onclick={editFolders}>Configure</button><button
@@ -1938,6 +2117,7 @@
               >
               <button class="text-button" onclick={() => (replayFolder = '')}>Clear default</button>
             </div>
+            <ReplaySettings desktop={isDesktop} bind:autoReveal={autoRevealReplay} />
             {#if replayWarning}<p class="muted">{replayWarning}</p>{/if}
             <details class="online-replay-settings">
               <summary>Online replays</summary>
@@ -2005,12 +2185,13 @@
               Theme, filters, sort order, and card/table preference are remembered on this device.
             </p>
             <div class="theme-grid">
-              {#each themes as choice}<button
+              {#each themes as choice (choice.id)}<button
                   class:chosen={theme === choice.id}
                   class="theme-choice"
                   onclick={() => (theme = choice.id)}
                   ><span class="theme-swatches"
-                    >{#each choice.colors as color}<i style={`background:${color}`}
+                    >{#each choice.colors as color, position (position)}<i
+                        style={`background:${color}`}
                       ></i>{/each}</span
                   >{choice.name}</button
                 >{/each}
@@ -2126,7 +2307,7 @@
               <select
                 aria-label="PP calculator"
                 value={calculator}
-                disabled={!isDesktop || selectingCalculator}
+                disabled={!isDesktop || selectingCalculator || busy || sample}
                 onchange={(e) => changeCalculator(e.currentTarget.value)}
               >
                 <option value="lazer">Lazer 2026 rules · Rust port (default)</option>
@@ -2155,63 +2336,13 @@
               <dt>Artwork policy</dt>
               <dd>Read from Songs or lazer’s file store. No copied backgrounds.</dd>
             </dl>
-            <details class="account-links">
-              <summary>Player names & account IDs</summary>
-              <p>
-                Names are matched without regard to capitalization. Public profile history helps
-                identify former names and reused usernames. Ambiguous scores stay separate. Original
-                score names stay intact.
-              </p>
-              {#if library?.playerAccounts?.length}<label class="form-label"
-                  >Known accounts<select
-                    aria-label="Known player accounts"
-                    onchange={(e) => {
-                      const a = library?.playerAccounts?.find(
-                        (a) => String(a.id) === e.currentTarget.value,
-                      );
-                      if (a) {
-                        identityId = String(a.id);
-                        identityName = a.name;
-                        identityAliases = a.aliases.join(', ');
-                      }
-                    }}
-                    ><option value="">Choose an account…</option
-                    >{#each library.playerAccounts as account}<option value={account.id}
-                        >{account.name} · {account.id}</option
-                      >{/each}</select
-                  ></label
-                >{/if}
-              <label class="form-label"
-                >Account ID<input
-                  aria-label="Player account ID"
-                  inputmode="numeric"
-                  bind:value={identityId}
-                /></label
-              >
-              <label class="form-label"
-                >Display name<input
-                  aria-label="Player account display name"
-                  bind:value={identityName}
-                /></label
-              >
-              <label class="form-label"
-                >Historical names, separated by commas<input
-                  aria-label="Historical player names"
-                  bind:value={identityAliases}
-                /></label
-              >
-              <button
-                class="button"
-                disabled={!isDesktop || !identityId || !identityName.trim()}
-                onclick={linkPlayerNames}>Link player names</button
-              >
-              <button
-                class="button"
-                disabled={!isDesktop || !identityId}
-                onclick={() => refreshIdentity(Number(identityId), true)}
-                >Refresh names from osu!</button
-              >
-            </details>
+            <AccountLinks
+              accounts={library?.playerAccounts ?? []}
+              scores={importedRows}
+              disabled={!isDesktop || busy || sample}
+              onLibrary={replaceAccounts}
+              onRefresh={(id) => refreshIdentity(id, true)}
+            />
             <dl>
               <dt>Stable records</dt>
               <dd>{number(library?.stableScores ?? 0)}</dd>
@@ -2240,7 +2371,7 @@
         </div>
         {#if library?.warnings.length}<div class="settings-panel">
             <h2>Import notices</h2>
-            {#each library.warnings as warning}<p>{warning}</p>{/each}
+            {#each library.warnings as warning, index (index)}<p>{warning}</p>{/each}
           </div>{/if}
       {/if}
       <footer class="content-footer">
@@ -2281,7 +2412,7 @@
         Add as many stable and lazer folders as you use. Each stable install can have its own Songs
         folder. Removing a path keeps its imported score history.
       </p>
-      {#each draftSources as source, i}<div class="install-entry">
+      {#each draftSources as source, i (source)}<div class="install-entry">
           <div class="install-heading">
             <label
               >Client<select aria-label={`Client for folder ${i + 1}`} bind:value={source.kind}
@@ -2372,7 +2503,9 @@
       </div>
     </dialog>
   </div>{/if}
-{#if selected}<div class="modal-backdrop" role="presentation">
+{#if selected}
+  {@const replayExport = replayExports.get(selected.id)}
+  <div class="modal-backdrop" role="presentation">
     <dialog
       use:showDialog
       oncancel={() => (selected = null)}
@@ -2420,7 +2553,17 @@
                 : replayIds.has(selected.id)
                   ? 'Export replay (.osr)'
                   : 'Download online replay (.osr)'}</button
-            >{/if}
+            >
+            {#if !replayExport && !sample}
+              <button
+                class="button small"
+                disabled={!!exporting || !isDesktop}
+                title="Export this replay, then open it using your chosen osu! launcher"
+                onclick={() => selected && downloadReplay(selected, true)}
+                ><ArrowUpRight size={14} />Open in osu!</button
+              >
+            {/if}
+          {/if}
           {#if !replayIds.has(selected.id)}<p class="muted">
               {onlineEnabled && onlineConnected
                 ? onlineReplays.get(selected.id)?.message ||
@@ -2435,6 +2578,10 @@
             >{selected.source} · {selected.player}</span
           >
         </div>
+        {#if replayExport && !sample}
+          <ReplayActions path={replayExport} desktop={isDesktop} />
+        {/if}
+        {#if exportFeedback?.id === selected.id}<p role="status">{exportFeedback.text}</p>{/if}
         <div class="detail-metrics">
           <div><span>Calculated PP</span><strong>{number(selected.pp, 1)}</strong></div>
           <div><span>PP if FC</span><strong class="pink">{number(selected.fcPp, 1)}</strong></div>
@@ -2464,7 +2611,6 @@
         </div>
         <Attempts {scores} score={selected} onOpen={(score) => (selected = score)} />
         {#if songMessage}<p role="status">{songMessage}</p>{/if}
-        {#if exportFeedback?.id === selected.id}<p role="status">{exportFeedback.text}</p>{/if}
         <dl class="score-facts">
           <dt>Combo</dt>
           <dd>{number(selected.combo)} / {number(selected.maxCombo)}</dd>

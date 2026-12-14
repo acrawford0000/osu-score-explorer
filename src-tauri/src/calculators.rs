@@ -1,6 +1,8 @@
 //! Versioned 2026 lazer rules, translated to Rust by rosu-pp-gemini.
 //! Keep the original rosu-pp score fields and cache independently.
 use crate::library::Score;
+#[path = "calculators_queue.rs"]
+mod queue;
 #[cfg(test)]
 #[path = "calculators_tests.rs"]
 mod tests;
@@ -10,10 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::{
-    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -32,29 +33,37 @@ pub(crate) struct Cached {
     result: Option<ResultData>,
     status: String,
 }
-fn input(s: &Score, extra: Option<&str>) -> String {
-    format!(
-        "{:x}",
-        md5::compute(
-            serde_json::json!([
-                s.map_hash,
-                s.mode,
-                s.mods,
-                s.mods_json,
-                s.gameplay_lazer,
-                s.raw_score,
-                s.combo,
-                s.n300,
-                s.n100,
-                s.n50,
-                s.n_geki,
-                s.n_katu,
-                s.misses,
-                extra
-            ])
-            .to_string()
-        )
-    )
+fn input(s: &Score, extra: Option<&str>) -> Result<String, String> {
+    // Preserve the original JSON array byte-for-byte, without constructing
+    // owned Values for each score and all of its custom mod settings.
+    let bytes = serde_json::to_vec(&(
+        &s.map_hash,
+        s.mode,
+        s.mods,
+        &s.mods_json,
+        s.gameplay_lazer,
+        s.raw_score,
+        s.combo,
+        s.n300,
+        s.n100,
+        s.n50,
+        s.n_geki,
+        s.n_katu,
+        s.misses,
+        extra,
+    ))
+    .map_err(|e| e.to_string())?;
+    Ok(format!("{:x}", md5::compute(bytes)))
+}
+
+fn native_inputs(c: &Connection) -> Result<HashMap<String, String>, String> {
+    let mut q = c
+        .prepare("SELECT substr(key,13),data FROM metadata WHERE key LIKE 'lazer-input:%'")
+        .map_err(|e| e.to_string())?;
+    q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())
 }
 fn extra(c: &Connection, s: &Score) -> Option<String> {
     crate::sources::value(c, &format!("lazer-input:{}", s.id))
@@ -99,27 +108,14 @@ pub fn project(c: &Connection, scores: &mut [Score]) -> Result<(), String> {
         .filter_map(|(id, key, data)| serde_json::from_str(&data).ok().map(|v| (id, (key, v))))
         .collect()
     };
-    let inputs: HashMap<String, String> = {
-        let mut q = c
-            .prepare("SELECT key,data FROM metadata WHERE key LIKE 'lazer-input:%'")
-            .map_err(|e| e.to_string())?;
-        q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(|e| e.to_string())?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?
-    };
+    let inputs = native_inputs(c)?;
     for s in scores {
-        let cached = results
-            .get(&s.id)
-            .filter(|(key, _)| {
-                *key == input(
-                    s,
-                    inputs
-                        .get(&format!("lazer-input:{}", s.id))
-                        .map(String::as_str),
-                )
-            })
-            .map(|(_, v)| v);
+        let cached = if let Some((key, data)) = results.get(&s.id) {
+            let current = input(s, inputs.get(&s.id).map(String::as_str))?;
+            (key == &current).then_some(data)
+        } else {
+            None
+        };
         apply(s, cached);
     }
     Ok(())
@@ -133,23 +129,8 @@ fn cache_input(
     map: &mut Map,
     extra: Option<&str>,
 ) -> Result<Cached, String> {
-    let key = input(s, extra);
-    let value: Option<Value> = extra.and_then(|v| serde_json::from_str(v).ok());
-    let computed = map.calculate(
-        s,
-        value.as_ref().and_then(|v| v.get(3)),
-        value.as_ref().and_then(|v| v.get(4)),
-    );
-    let cached = match computed {
-        Ok(result) => Cached {
-            result: Some(result),
-            status: "Ready".into(),
-        },
-        Err(status) => Cached {
-            result: None,
-            status,
-        },
-    };
+    let key = input(s, extra)?;
+    let cached = calculate_cached(s, map, extra);
     c.execute(
         "INSERT OR REPLACE INTO calculator_results VALUES(?1,?2,?3,?4)",
         params![
@@ -162,161 +143,289 @@ fn cache_input(
     .map_err(|e| e.to_string())?;
     Ok(cached)
 }
+fn calculate_cached(s: &Score, map: &mut Map, extra: Option<&str>) -> Cached {
+    let value: Option<Value> = extra.and_then(|v| serde_json::from_str(v).ok());
+    let computed = map.calculate(
+        s,
+        value.as_ref().and_then(|v| v.get(3)),
+        value.as_ref().and_then(|v| v.get(4)),
+    );
+    match computed {
+        Ok(result) => Cached {
+            result: Some(result),
+            status: "Ready".into(),
+        },
+        Err(status) => Cached {
+            result: None,
+            status,
+        },
+    }
+}
+
+const HOLD_KEY: &str = "lazer_calculation_hold";
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Action {
+    Pause,
+    Resume,
+    Cancel,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Phase {
+    #[default]
+    Idle,
+    Preparing,
+    Running,
+    Pausing,
+    Paused,
+    Cancelling,
+    Cancelled,
+    Finished,
+    Failed,
+}
+
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub running: bool,
+    pub phase: Phase,
     pub processed: usize,
     pub total: usize,
     pub calculated: usize,
     pub unavailable: usize,
+    pub workers: usize,
+    pub difficulty_calculations: usize,
     pub message: String,
     pub updates: Vec<Score>,
 }
+
 // Keep queued payloads separate from the small IPC status snapshot.
 #[derive(Default)]
 struct Progress {
     status: Status,
     updates: VecDeque<Score>,
+    priority: Arc<[String]>,
+    priority_revision: u64,
+    restart: bool,
 }
+
 #[derive(Default)]
 pub struct Controller {
-    running: AtomicBool,
-    cancel: AtomicBool,
+    // Used only to stop admitting work. Status and handoff are under the mutex.
+    interrupted: AtomicBool,
     state: Mutex<Progress>,
+    settings: Mutex<()>,
+    idle: std::sync::Condvar,
 }
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Controller {
     pub fn status(&self) -> Status {
-        let mut state = self.state.lock().unwrap();
+        let mut state = lock(&self.state);
         let count = state.updates.len().min(1000);
         let mut result = state.status.clone();
-        result.running = self.running.load(Ordering::Acquire);
         result.updates = state.updates.drain(..count).collect();
         if state.updates.is_empty() {
-            // Release a potentially large initial-import allocation once idle.
             state.updates = VecDeque::new();
         }
         result
     }
 
-    pub fn stop(&self) {
-        self.cancel.store(true, Ordering::Release);
+    /// Give pending calculations for the opened score and visible page priority.
+    pub fn prioritize(&self, mut ids: Vec<String>) {
+        ids.truncate(128);
+        let mut state = lock(&self.state);
+        if state.priority.as_ref() != ids {
+            state.priority = ids.into();
+            state.priority_revision = state.priority_revision.wrapping_add(1);
+        }
     }
+
+    /// A full library reload replaces the prior snapshot, including every
+    /// already committed PP result. Never replay old PP over refreshed inputs.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn discard_published_updates(&self) {
+        lock(&self.state).updates = VecDeque::new();
+    }
+
+    /// Stop the current run when switching engines without changing the saved hold.
+    pub fn stop(&self) {
+        let mut state = lock(&self.state);
+        self.interrupted.store(true, Ordering::Relaxed);
+        state.restart = false;
+        if matches!(state.status.phase, Phase::Preparing | Phase::Running) {
+            state.status.phase = Phase::Idle;
+            state.status.message.clear();
+        }
+    }
+
+    /// Run only on a blocking thread. A writer admitted before stop() can
+    /// still finish its transaction, so wait for publication before scanning.
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn stop_and_wait(&self) {
+        self.stop();
+        drop(
+            self.idle
+                .wait_while(lock(&self.state), |state| state.status.running)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
+
+    /// Pause or cancel cooperatively, or begin again from the committed cache.
+    ///
+    /// # Errors
+    /// Returns a database error if the requested hold cannot be persisted.
+    pub fn control(self: &Arc<Self>, path: PathBuf, action: Action) -> Result<(), String> {
+        let _settings = lock(&self.settings);
+        let c = crate::library::db(&path)?;
+        let (hold, active, stopped, message) = match action {
+            Action::Pause => (
+                "paused",
+                Phase::Pausing,
+                Phase::Paused,
+                "Calculations paused. Saved results are ready to use.",
+            ),
+            Action::Cancel => (
+                "cancelled",
+                Phase::Cancelling,
+                Phase::Cancelled,
+                "Calculations cancelled. Start again to calculate the remaining scores.",
+            ),
+            Action::Resume => {
+                c.execute("DELETE FROM metadata WHERE key=?1", [HOLD_KEY])
+                    .map_err(|e| format!("Could not resume calculations: {e}"))?;
+                self.start(path);
+                return Ok(());
+            }
+        };
+        c.execute(
+            "INSERT OR REPLACE INTO metadata VALUES(?1,?2)",
+            params![HOLD_KEY, hold],
+        )
+        .map_err(|e| format!("Could not save calculation settings: {e}"))?;
+        let mut state = lock(&self.state);
+        self.interrupted.store(true, Ordering::Relaxed);
+        state.restart = false;
+        if state.status.running {
+            state.status.phase = active;
+            state.status.message = "Finishing calculations already in progress…".into();
+        } else {
+            state.status.phase = stopped;
+            state.status.message = message.into();
+        }
+        Ok(())
+    }
+
     pub fn start(self: &Arc<Self>, path: PathBuf) {
-        self.cancel.store(false, Ordering::Release);
-        if self
-            .running
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
         {
+            let mut state = lock(&self.state);
+            if state.status.running {
+                // Coalesce requests received during a scan so recently imported
+                // scores are seen even if the current snapshot started earlier.
+                state.restart = true;
+                return;
+            }
+            Self::prepare(&mut state, &self.interrupted);
+        }
+        let ctl = Arc::clone(self);
+        let result = std::thread::Builder::new()
+            .name("score-calculations".into())
+            .spawn(move || {
+                loop {
+                    let result =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctl.run(&path)))
+                            .unwrap_or_else(|_| {
+                                Err("Calculator worker stopped. Retry calculation.".into())
+                            });
+                    let mut state = lock(&ctl.state);
+                    Self::finish(&mut state, result);
+                    if !std::mem::take(&mut state.restart) {
+                        ctl.idle.notify_all();
+                        break;
+                    }
+                    Self::prepare(&mut state, &ctl.interrupted);
+                }
+            });
+        if let Err(error) = result {
+            Self::finish(
+                &mut lock(&self.state),
+                Err(format!("Could not start calculations: {error}")),
+            );
+            self.idle.notify_all();
+        }
+    }
+
+    fn prepare(state: &mut Progress, interrupted: &AtomicBool) {
+        interrupted.store(false, Ordering::Relaxed);
+        state.status.running = true;
+        state.status.phase = Phase::Preparing;
+        state.status.message = "Checking for scores that need calculations…".into();
+    }
+
+    fn run(&self, path: &Path) -> Result<(), String> {
+        let mut writer = crate::library::db(path)?;
+        {
+            let _settings = lock(&self.settings);
+            let hold: Option<String> = {
+                use rusqlite::OptionalExtension;
+                writer
+                    .query_row(
+                        "SELECT data FROM metadata WHERE key=?1",
+                        [HOLD_KEY],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| format!("Could not read calculation settings: {e}"))?
+            };
+            if self.interrupted.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let phase = match hold.as_deref() {
+                Some("paused") => Phase::Paused,
+                Some("cancelled") => Phase::Cancelled,
+                _ => Phase::Preparing,
+            };
+            if phase != Phase::Preparing {
+                lock(&self.state).status.phase = phase;
+                return Ok(());
+            }
+        }
+        self.calculate_pending(path, &mut writer)
+    }
+
+    fn finish(state: &mut Progress, result: Result<(), String>) {
+        use Phase::*;
+        let status = &mut state.status;
+        status.running = false;
+        if let Err(error) = result {
+            status.phase = Failed;
+            status.message = error;
             return;
         }
-        let ctl = self.clone();
-        std::thread::spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctl.run(&path)))
-                .unwrap_or_else(|_| Err("Calculator worker stopped; retry calculation".into()));
-            if let Err(e) = result {
-                ctl.state.lock().unwrap().status.message = e;
-            }
-            ctl.running.store(false, Ordering::Release);
-        });
-    }
-    fn run(&self, path: &Path) -> Result<(), String> {
-        let mut c = crate::library::db(path)?;
-        let inputs: HashMap<String, String> = {
-            let mut q = c
-                .prepare("SELECT key,data FROM metadata WHERE key LIKE 'lazer-input:%'")
-                .map_err(|e| e.to_string())?;
-            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-                .map_err(|e| e.to_string())?
-                .collect::<Result<_, _>>()
-                .map_err(|e| e.to_string())?
+        (status.phase, status.message) = match status.phase {
+            Idle => (Idle, String::new()),
+            Pausing | Paused => (
+                Paused,
+                "Calculations paused. Saved results are ready to use.".into(),
+            ),
+            Cancelling | Cancelled => (
+                Cancelled,
+                "Calculations cancelled. Start again to calculate the remaining scores.".into(),
+            ),
+            Preparing | Running | Finished | Failed => (
+                Finished,
+                format!(
+                    "Lazer calculations finished · {} updated · {} need maps or supported score data",
+                    status.calculated, status.unavailable
+                ),
+            ),
         };
-        let saved: HashMap<String, String> = {
-            let mut q = c
-                .prepare("SELECT score_id,input_key FROM calculator_results WHERE engine=?1")
-                .map_err(|e| e.to_string())?;
-            q.query_map([ENGINE], |r| Ok((r.get(0)?, r.get(1)?)))
-                .map_err(|e| e.to_string())?
-                .collect::<Result<_, _>>()
-                .map_err(|e| e.to_string())?
-        };
-        let mut groups: BTreeMap<String, Vec<Score>> = BTreeMap::new();
-        {
-            let mut q = c
-                .prepare("SELECT data FROM scores")
-                .map_err(|e| e.to_string())?;
-            for row in q
-                .query_map([], |r| r.get::<_, String>(0))
-                .map_err(|e| e.to_string())?
-            {
-                let s: Score = serde_json::from_str(&row.map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
-                if saved.get(&s.id).is_some_and(|key| {
-                    *key == input(
-                        &s,
-                        inputs
-                            .get(&format!("lazer-input:{}", s.id))
-                            .map(String::as_str),
-                    )
-                }) {
-                    continue;
-                }
-                groups.entry(s.map_hash.clone()).or_default().push(s);
-            }
-        }
-        {
-            let mut state = self.state.lock().unwrap();
-            state.status.total = groups.values().map(Vec::len).sum();
-            state.status.processed = 0;
-            state.status.calculated = 0;
-            state.status.unavailable = 0;
-            state.status.message = "Calculating with lazer 2026 rules in the background…".into();
-        }
-        for (hash, mut scores) in groups {
-            if self.cancel.load(Ordering::Acquire) {
-                break;
-            }
-            let bytes = crate::maps::cached(&c, &hash.to_ascii_lowercase())?
-                .iter()
-                .find_map(|m| {
-                    crate::maps::safe_file(Path::new(&m.root), Path::new(&m.path))
-                        .and_then(|p| std::fs::read(p).ok())
-                        .filter(|b| format!("{:x}", md5::compute(b)).eq_ignore_ascii_case(&hash))
-                });
-            if let Some(bytes) = bytes
-                && let Ok(mut map) = Map::new(&bytes)
-            {
-                let tx = c.transaction().map_err(|e| e.to_string())?;
-                for score in &mut scores {
-                    let cached = cache_input(
-                        &tx,
-                        score,
-                        &mut map,
-                        inputs
-                            .get(&format!("lazer-input:{}", score.id))
-                            .map(String::as_str),
-                    )?;
-                    apply(score, Some(&cached));
-                }
-                tx.commit().map_err(|e| e.to_string())?;
-                let mut state = self.state.lock().unwrap();
-                state.status.processed += scores.len();
-                state.status.calculated += scores.iter().filter(|s| s.pp.is_some()).count();
-                state.status.unavailable += scores.iter().filter(|s| s.pp.is_none()).count();
-                state.updates.extend(scores);
-                continue;
-            }
-            let mut state = self.state.lock().unwrap();
-            state.status.processed += scores.len();
-            state.status.unavailable += scores.len();
-        }
-        let mut state = self.state.lock().unwrap();
-        state.status.message = format!(
-            "Lazer calculations finished · {} updated · {} need maps or supported score data",
-            state.status.calculated, state.status.unavailable
-        );
-        Ok(())
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -375,29 +484,32 @@ impl Map {
             s.gameplay_lazer,
             serde_json::to_string(&mods).map_err(|e| e.to_string())?
         );
-        if !self.diffs.contains_key(&key) {
-            let d = lazer_pp::Difficulty::new()
-                .mods(mods.clone())
-                .lazer(s.gameplay_lazer);
-            use lazer_pp::any::DifficultyAttributes as A;
-            let attrs = match s.mode {
-                0 => d
-                    .checked_calculate_for_mode::<lazer_pp::osu::Osu>(&self.map)
-                    .map(A::Osu),
-                1 => d
-                    .checked_calculate_for_mode::<lazer_pp::taiko::Taiko>(&self.map)
-                    .map(A::Taiko),
-                2 => d
-                    .checked_calculate_for_mode::<lazer_pp::catch::Catch>(&self.map)
-                    .map(A::Catch),
-                _ => d
-                    .checked_calculate_for_mode::<lazer_pp::mania::Mania>(&self.map)
-                    .map(A::Mania),
+        use std::collections::hash_map::Entry;
+        let attrs = match self.diffs.entry(key) {
+            Entry::Occupied(entry) => entry.get().clone(),
+            Entry::Vacant(entry) => {
+                let d = lazer_pp::Difficulty::new()
+                    .mods(mods.clone())
+                    .lazer(s.gameplay_lazer);
+                use lazer_pp::any::DifficultyAttributes as A;
+                let attrs = match s.mode {
+                    0 => d
+                        .checked_calculate_for_mode::<lazer_pp::osu::Osu>(&self.map)
+                        .map(A::Osu),
+                    1 => d
+                        .checked_calculate_for_mode::<lazer_pp::taiko::Taiko>(&self.map)
+                        .map(A::Taiko),
+                    2 => d
+                        .checked_calculate_for_mode::<lazer_pp::catch::Catch>(&self.map)
+                        .map(A::Catch),
+                    _ => d
+                        .checked_calculate_for_mode::<lazer_pp::mania::Mania>(&self.map)
+                        .map(A::Mania),
+                }
+                .map_err(|e| e.to_string())?;
+                entry.insert(attrs).clone()
             }
-            .map_err(|e| e.to_string())?;
-            self.diffs.insert(key.clone(), attrs);
-        }
-        let attrs = self.diffs[&key].clone();
+        };
         use lazer_pp::any::DifficultyAttributes::*;
         let complete = match &attrs {
             Osu(a) => {

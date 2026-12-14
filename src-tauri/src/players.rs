@@ -3,7 +3,7 @@ use crate::library::Score;
 #[cfg(test)]
 #[path = "players_tests.rs"]
 mod tests;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -16,9 +16,25 @@ fn norm(name: &str) -> String {
     name.trim().to_lowercase()
 }
 pub fn saved(c: &Connection) -> Vec<Account> {
-    crate::sources::value(c, "player_accounts")
-        .and_then(|v| serde_json::from_str(&v).ok())
-        .unwrap_or_default()
+    manual_links(c).unwrap_or_default()
+}
+/// Read the account links created in Settings, independently of imported IDs and profiles.
+pub fn manual_links(c: &Connection) -> Result<Vec<Account>, String> {
+    let data = c
+        .query_row(
+            "SELECT data FROM metadata WHERE key='player_accounts'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|error| format!("Could not read manual account links: {error}"))?;
+    data.map_or_else(
+        || Ok(Vec::new()),
+        |data| {
+            serde_json::from_str(&data)
+                .map_err(|error| format!("Could not decode manual account links: {error}"))
+        },
+    )
 }
 pub fn resolve(c: &Connection, scores: &mut [Score]) -> Vec<Account> {
     let profiles = crate::player_profiles::cached(c);
@@ -106,24 +122,45 @@ pub fn save(c: &Connection, mut account: Account) -> Result<(), String> {
         );
     }
     account.name = account.name.trim().into();
-    account.aliases.push(account.name.clone());
+    let mut seen = HashSet::from([norm(&account.name)]);
     account.aliases = account
         .aliases
         .into_iter()
         .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+        .filter(|v| !v.is_empty() && seen.insert(norm(v)))
         .collect();
-    if account.aliases.iter().any(|v| v.len() > 128) {
+    if account.name.len() > 128 || account.aliases.iter().any(|v| v.len() > 128) {
         return Err("A player name is too long".into());
     }
-    let mut list = saved(c);
+    let tx = begin_edit(c)?;
+    let mut list = manual_links(&tx)?;
     list.retain(|a| a.id != account.id);
     list.push(account);
-    c.execute(
+    write_manual_links(&tx, &list)?;
+    tx.commit()
+        .map_err(|error| format!("Could not save manual account links: {error}"))
+}
+/// Remove an account's manual link. Imported and profile-derived identity remains available.
+pub fn remove(c: &Connection, id: u64) -> Result<(), String> {
+    let tx = begin_edit(c)?;
+    let mut list = manual_links(&tx)?;
+    list.retain(|account| account.id != id);
+    write_manual_links(&tx, &list)?;
+    tx.commit()
+        .map_err(|error| format!("Could not remove manual account link: {error}"))
+}
+fn begin_edit(c: &Connection) -> Result<Transaction<'_>, String> {
+    Transaction::new_unchecked(c, TransactionBehavior::Immediate)
+        .map_err(|error| format!("Could not edit manual account links: {error}"))
+}
+fn write_manual_links(tx: &Transaction<'_>, list: &[Account]) -> Result<(), String> {
+    let data = serde_json::to_string(list)
+        .map_err(|error| format!("Could not encode manual account links: {error}"))?;
+    tx.execute(
         "INSERT OR REPLACE INTO metadata VALUES('player_accounts',?1)",
-        [serde_json::to_string(&list).unwrap()],
+        [data],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|error| format!("Could not write manual account links: {error}"))?;
     Ok(())
 }
 pub fn matches(score: &Score, filter: &str) -> bool {

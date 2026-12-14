@@ -11,7 +11,10 @@ pub mod osu_api;
 pub mod player_profiles;
 pub mod players;
 pub mod recovery;
+#[cfg(feature = "desktop")]
+mod replay_actions;
 pub mod replays;
+pub mod scan;
 pub mod sources;
 
 #[cfg(feature = "desktop")]
@@ -28,6 +31,7 @@ mod desktop {
     struct Store {
         path: PathBuf,
         importing: Arc<AtomicBool>,
+        scans: Arc<crate::scan::Controller>,
         replay_lock: Arc<Mutex<()>>,
         api_settings_lock: Arc<Mutex<()>>,
         online_replays: Arc<crate::online_replays::Service>,
@@ -41,6 +45,30 @@ mod desktop {
         }
     }
 
+    #[tauri::command]
+    async fn list_player_account_links(
+        state: State<'_, Store>,
+    ) -> Result<Vec<crate::players::Account>, String> {
+        let path = state.path.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::players::manual_links(&library::db(&path)?)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[tauri::command]
+    async fn remove_player_account_link(
+        id: u64,
+        state: State<'_, Store>,
+    ) -> Result<Library, String> {
+        let path = state.path.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::players::remove(&library::db(&path)?, id)?;
+            library::load(&path)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
     #[tauri::command]
     async fn refresh_player_identity(
         id: u64,
@@ -66,18 +94,101 @@ mod desktop {
         .map_err(|e| e.to_string())?
     }
     #[tauri::command]
+    fn prioritize_calculations(ids: Vec<String>, state: State<'_, Store>) {
+        state.calculators.prioritize(ids);
+    }
+    #[tauri::command]
+    async fn control_calculations(
+        action: crate::calculators::Action,
+        state: State<'_, Store>,
+    ) -> Result<(), String> {
+        if state.importing.load(Ordering::Acquire) {
+            return Err("Wait for the import to finish before changing calculations.".into());
+        }
+        let ctl = state.calculators.clone();
+        let path = state.path.clone();
+        tauri::async_runtime::spawn_blocking(move || ctl.control(path, action))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    #[tauri::command]
+    fn scan_progress(state: State<'_, Store>) -> Result<crate::scan::Progress, String> {
+        state.scans.status()
+    }
+    #[tauri::command]
+    fn control_import(action: crate::scan::Action, state: State<'_, Store>) -> Result<(), String> {
+        state.scans.control(action)
+    }
+    #[tauri::command]
+    async fn discard_interrupted_import(state: State<'_, Store>) -> Result<(), String> {
+        let path = state.path.clone();
+        let ctl = state.scans.clone();
+        tauri::async_runtime::spawn_blocking(move || ctl.discard_interrupted(&library::db(&path)?))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    #[tauri::command]
+    async fn scan_library(
+        sources: Option<Vec<crate::sources::GameSource>>,
+        force: bool,
+        state: State<'_, Store>,
+    ) -> Result<crate::scan::Outcome, String> {
+        state
+            .importing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| "An import is already running".to_string())?;
+        let guard = ImportGuard(state.importing.clone());
+        let path = state.path.clone();
+        let ctl = state.scans.clone();
+        let calculators = state.calculators.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _guard = guard;
+            // Let in-flight map work finish before the import uses the CPU.
+            // The queue checks its saved hold again when it starts back up.
+            calculators.stop_and_wait();
+            let outcome = ctl.run(&path, sources, force);
+            if outcome.is_ok() {
+                calculators.discard_published_updates();
+            }
+            if outcome
+                .as_ref()
+                .is_ok_and(|o| o.library.calculator == "lazer")
+                || (outcome.is_err()
+                    && library::db(&path)
+                        .ok()
+                        .and_then(|c| crate::sources::value(&c, "calculator"))
+                        .as_deref()
+                        == Some("lazer"))
+            {
+                calculators.start(path);
+            }
+            outcome
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[tauri::command]
+    fn startup_retry_list() -> bool {
+        std::env::args_os().any(|arg| arg == "--retry-list")
+    }
+    #[tauri::command]
     fn calculation_status(state: State<'_, Store>) -> crate::calculators::Status {
         state.calculators.status()
     }
     #[tauri::command]
     fn start_calculations(state: State<'_, Store>) {
-        state.calculators.start(state.path.clone());
+        if !state.importing.load(Ordering::Acquire) {
+            state.calculators.start(state.path.clone());
+        }
     }
     #[tauri::command]
     async fn select_calculator(
         calculator: String,
         state: State<'_, Store>,
     ) -> Result<Library, String> {
+        if state.importing.load(Ordering::Acquire) {
+            return Err("Wait for the import to finish before switching calculator.".into());
+        }
         if calculator != "lazer" && calculator != "rosu" {
             return Err("Unknown calculator".into());
         }
@@ -320,17 +431,22 @@ mod desktop {
         id: String,
         directory: String,
         online: Option<bool>,
+        actions: State<'_, crate::replay_actions::ReplayActions>,
         state: State<'_, Store>,
     ) -> Result<String, String> {
         let path = state.path.clone();
         let service = state.online_replays.clone();
+        let actions = actions.inner().clone();
         tauri::async_runtime::spawn_blocking(move || {
             if online.unwrap_or(false) {
                 service.export(&path, &id, &PathBuf::from(directory))
             } else {
                 crate::replays::export(&path, &id, &PathBuf::from(directory))
             }
-            .map(|p| p.to_string_lossy().to_string())
+            .map(|p| {
+                actions.record_export(&p);
+                p.to_string_lossy().to_string()
+            })
         })
         .await
         .map_err(|e| e.to_string())?
@@ -396,6 +512,7 @@ mod desktop {
     pub fn run() {
         tauri::Builder::default()
             .plugin(tauri_plugin_dialog::init())
+            .manage(crate::replay_actions::ReplayActions::default())
             .setup(|app| {
                 let directory = app.path().app_local_data_dir()?;
                 std::fs::create_dir_all(&directory)?;
@@ -404,12 +521,15 @@ mod desktop {
                     "INSERT OR IGNORE INTO metadata VALUES('calculator','lazer')",
                     [],
                 )?;
+                let scans = Arc::new(crate::scan::Controller::default());
+                scans.restore(&c)?;
                 drop(c);
                 let downloads = Arc::new(crate::downloads::Controller::default());
                 downloads.restore(&directory.join("library.sqlite"));
                 app.manage(Store {
                     path: directory.join("library.sqlite"),
                     importing: Arc::new(AtomicBool::new(false)),
+                    scans,
                     replay_lock: Arc::new(Mutex::new(())),
                     api_settings_lock: Arc::new(Mutex::new(())),
                     online_replays: Arc::new(crate::online_replays::Service::default()),
@@ -420,6 +540,21 @@ mod desktop {
             })
             .invoke_handler(tauri::generate_handler![
                 load_library,
+                scan_library,
+                discard_interrupted_import,
+                scan_progress,
+                control_import,
+                control_calculations,
+                prioritize_calculations,
+                startup_retry_list,
+                crate::replay_actions::reveal_replay,
+                crate::replay_actions::open_replay,
+                crate::replay_actions::get_replay_launchers,
+                crate::replay_actions::choose_replay_launcher,
+                crate::replay_actions::clear_replay_launcher,
+                crate::replay_actions::set_replay_preference,
+                list_player_account_links,
+                remove_player_account_link,
                 import_stable,
                 import_lazer,
                 artwork,

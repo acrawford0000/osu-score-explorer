@@ -2,6 +2,7 @@
 import { demoScores } from '../src/lib/demo';
 import { defaultFilters } from '../src/lib/model';
 import type { DownloadBatch, DownloadOptions } from '../src/lib/backend';
+import type { ReplayClient, ReplayDestination, ReplayLaunchers } from '../src/lib/replayActions';
 const reusedIdentity = new URLSearchParams(location.search).get('identity') === 'reused';
 // A declining player with two old targets. Keep dates relative so this demo
 // continues to exercise the 30-day and 120-day ranges.
@@ -66,8 +67,19 @@ if (new URLSearchParams(location.search).has('fresh')) localStorage.removeItem('
 const events: string[] = [];
 const onlineFixture = new URLSearchParams(location.search).get('replays') === 'online';
 const exportedReplays = new Set<string>();
+const replayLaunchers: ReplayLaunchers = JSON.parse(
+  localStorage.getItem('sx-preview-replay-launchers') ??
+    '{"stable":null,"lazer":null,"preferred":"default"}',
+);
+function saveReplayLaunchers() {
+  localStorage.setItem('sx-preview-replay-launchers', JSON.stringify(replayLaunchers));
+  return { ...replayLaunchers };
+}
 let calculator = 'lazer';
 let calculationOffset = 0;
+let calcHold = '';
+let scanPhase = new URLSearchParams(location.search).has('interrupted') ? 'interrupted' : 'idle';
+let manualLinks: import('../src/lib/model').PlayerAccount[] = [];
 const queuedCalculations = new URLSearchParams(location.search).get('calculations') === 'queued';
 const downloadFixture = new URLSearchParams(location.search).get('downloads');
 const holdDownloads = downloadFixture === 'active';
@@ -166,15 +178,46 @@ Object.assign(window, {
           retryAfter: null,
         };
       }
+      if (command === 'startup_retry_list')
+        return new URLSearchParams(location.search).has('openRetries');
+      if (command === 'list_player_account_links') return manualLinks;
+      if (command === 'scan_progress')
+        return {
+          phase: scanPhase,
+          folder: 1,
+          folders: 1,
+          stage: 'Indexing files',
+          processed: 502,
+          total: 1070,
+          workers: 4,
+        };
+      if (command === 'discard_interrupted_import') {
+        scanPhase = 'idle';
+        return;
+      }
+      if (command === 'control_import') {
+        scanPhase =
+          args.action === 'pause' ? 'paused' : args.action === 'cancel' ? 'cancelling' : 'running';
+        return;
+      }
+      if (command === 'control_calculations') {
+        calcHold = args.action === 'pause' ? 'paused' : args.action === 'cancel' ? 'cancelled' : '';
+        return;
+      }
+      if (command === 'prioritize_calculations') return;
       if (command === 'calculation_status') {
-        const updates = queuedCalculations
-          ? scores
-              .slice(calculationOffset, Math.min(calculationOffset + 1000, 3001))
-              .map((s) => ({ ...s, pp: 777, stars: 7.77, fcPp: 888 }))
-          : [];
+        const updates =
+          !calcHold && queuedCalculations
+            ? scores
+                .slice(calculationOffset, Math.min(calculationOffset + 1000, 3001))
+                .map((s) => ({ ...s, pp: 777, stars: 7.77, fcPp: 888 }))
+            : [];
         calculationOffset += updates.length;
         return {
-          running: queuedCalculations && calculationOffset < 3001,
+          running: !calcHold && queuedCalculations && calculationOffset < 3001,
+          phase: calcHold || (queuedCalculations && calculationOffset < 3001 ? 'running' : 'idle'),
+          workers: 4,
+          difficultyCalculations: calculationOffset,
           processed: calculationOffset,
           total: queuedCalculations ? 3001 : 0,
           calculated: calculationOffset,
@@ -262,11 +305,18 @@ Object.assign(window, {
       }
       if (
         command === 'load_library' ||
-        command === 'import_stable' ||
-        command === 'import_lazer' ||
+        command === 'scan_library' ||
+        command === 'save_player_account' ||
+        command === 'remove_player_account_link' ||
         command === 'select_calculator'
-      )
-        return {
+      ) {
+        if (command === 'save_player_account') {
+          const account = args.account as import('../src/lib/model').PlayerAccount;
+          manualLinks = [...manualLinks.filter((a) => a.id !== account.id), account];
+        }
+        if (command === 'remove_player_account_link')
+          manualLinks = manualLinks.filter((a) => a.id !== args.id);
+        const library = {
           calculator,
           playerAccounts: reusedIdentity
             ? [
@@ -290,6 +340,19 @@ Object.assign(window, {
           nativeLazerScores: 0,
           gameSources: sources,
         };
+        if (command === 'scan_library') {
+          scanPhase = 'running';
+          let steps = new URLSearchParams(location.search).has('slowScan') ? 60 : 1;
+          while (steps && String(scanPhase) !== 'cancelling') {
+            if (scanPhase === 'running') steps--;
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          const cancelled = String(scanPhase) === 'cancelling';
+          scanPhase = 'idle';
+          return { library, completed: cancelled ? 0 : sources.length, errors: [], cancelled };
+        }
+        return library;
+      }
       if (command === 'export_scores_csv') {
         const a = document.createElement('a');
         a.href = URL.createObjectURL(
@@ -330,6 +393,44 @@ Object.assign(window, {
         events.push(`export to ${args.directory}`);
         report();
         return 'Test exports/sample.osr';
+      }
+      if (command === 'get_replay_launchers') return { ...replayLaunchers };
+      if (command === 'choose_replay_launcher') {
+        const client = args.client as ReplayClient;
+        replayLaunchers[client] = `C:/Test games/${client}/osu!.exe`;
+        events.push(`choose ${client} launcher`);
+        report();
+        return saveReplayLaunchers();
+      }
+      if (command === 'clear_replay_launcher') {
+        const client = args.client as ReplayClient;
+        replayLaunchers[client] = null;
+        if (replayLaunchers.preferred === client) replayLaunchers.preferred = 'default';
+        return saveReplayLaunchers();
+      }
+      if (command === 'set_replay_preference') {
+        replayLaunchers.preferred = args.destination as ReplayDestination;
+        return saveReplayLaunchers();
+      }
+      if (command === 'reveal_replay') {
+        events.push(`reveal ${args.path}`);
+        report();
+        if (new URLSearchParams(location.search).get('replayReveal') === 'failed') {
+          throw Error('The replay was saved, but its folder could not be opened.');
+        }
+        return;
+      }
+      if (command === 'open_replay') {
+        const destination = (args.destination ?? replayLaunchers.preferred) as ReplayDestination;
+        events.push(`open ${args.path} with ${destination}`);
+        report();
+        if (new URLSearchParams(location.search).get('replayOpen') === 'failed') {
+          throw Error('Could not open the replay with the system default.');
+        }
+        if (destination !== 'default' && !replayLaunchers[destination]) {
+          throw Error(`Choose an osu!${destination} launcher in Library & settings first.`);
+        }
+        return;
       }
       throw Error(`Unexpected preview command: ${command}`);
     },

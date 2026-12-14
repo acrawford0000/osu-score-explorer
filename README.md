@@ -32,9 +32,21 @@ Open a score and expand **Attempt history** to compare it with your previous att
 
 **Compare players** pairs two imported histories on compatible plays. You can include maps that only one player has played. These views and the retry list use the full imported history independently of the filters in Explore.
 
+## Keep your library current
+
+The first import indexes installed beatmaps and saves successful calculations. Normal startup loads the saved library. **Rescan** checks source and map file information, shares a single index across folders, and updates affected plays. Use **Recheck all map files** if you replaced a file without changing its size or modification time.
+
+Import progress shows the folder and current step. Pause, resume or cancel without losing completed folders. After an interruption, resume the remaining folders or discard the pending request. The interrupted folder may be read again. The background PP calculator prioritizes the open score and visible results. A paused or cancelled calculation stays stopped across launches until you resume or restart it.
+
+Changed your osu! username? Open **Library & settings → Account links**. Paste a profile URL or enter an account ID, add previous names and review matching plays. Edit or remove a manual link and use **Undo link change** to reverse the last edit. Imported IDs and public profile history can continue to group scores after removal. Original names stay on the scores.
+
 ## Save your replays
 
 Export available local **stable and lazer replays** as `.osr` files from score cards or score details. Choose a default export folder in Settings, or let the app ask on your first export and remember your choice. Exporting another copy keeps existing files safe.
+
+After export, **Show in folder** reveals the saved replay. Turn on automatic reveal under **Library & settings → Replay actions**. **Open in osu!** uses the system’s `.osr` association by default. Choose stable and lazer launchers in that same section to change the default or use **Open with** for one replay. Opening from score details saves a replay first. A failed launch leaves the saved file available.
+
+Playback depends on the selected client supporting the replay format and having the exact beatmap revision. A successful handoff means Explorer sent the file to the launcher. Windows is the packaged desktop release. For macOS and Linux source builds, choose a native lazer launcher or bundle, or a Wine launcher that accepts an absolute replay path for stable.
 
 Missing a local replay? Connect **Online replays** in Settings to check osu! for available recordings, including when browsing a friend's imported score history. Cards show an **Online replay** button when one is available. Downloads use your replay export folder and can be exported again locally afterward. Some scores have no online recording or submitted score ID.
 
@@ -86,6 +98,8 @@ Explore average **star rating, PP, and accuracy** by month or year. Hover or foc
 
 Choose a player and mode. Remove individual filters or turn on **Full history** to temporarily ignore Explorer filters. Compare all attempts with the best result per map and mod combination in each period.
 
+Launch with `--retry-list` to open osu!standard retries for the default player and check for new scores in connected folders. This shortcut leaves pending imports available to resume and skips automatic beatmap downloads.
+
 ## Make it yours
 
 Keep the original Explorer theme, switch to light mode, or try **Bento, Serika Dark, Nord, Catppuccin, Paper, osu! Web Dark, and Discord Dark**. Your theme, score filters, sort order, and card/table preference are remembered between sessions.
@@ -94,7 +108,7 @@ Choose **Lazer 2026 rules** or the previous **rosu-pp** calculator in Settings. 
 
 ## Project status
 
-This is an early desktop preview under active development. Opening replays directly in osu!, saved views, retry lists, and more ways to compare attempts are on the [roadmap](TODO.md).
+This is an early desktop preview. See the [roadmap](TODO.md) for planned improvements and experiments.
 
 [Development and running from source](docs/development.md)
 

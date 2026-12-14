@@ -862,6 +862,12 @@ h1 {
   color: var(--muted);
   line-height: 1.5;
 }
+.work-progress {
+  flex-wrap: wrap;
+}
+.work-progress > span {
+  flex: 1 1 270px;
+}
 .notice.error {
   border-color: #e68c8c70;
   color: #eaa5a5;
