@@ -23,6 +23,8 @@ For browser-only UI work, use `npm run dev` and choose the sample library. Nativ
 
 ## Windows releases
 
+See [Windows signing and verification](windows-signing.md) for the separate hosted dry run, signing scope and checks required before enabling publisher signing.
+
 After installing the runtime dependencies and copying a Windows x64 Node binary into `runtime/node.exe`, prepare the redistributable runtime and build the optimized installer:
 
 ```powershell
