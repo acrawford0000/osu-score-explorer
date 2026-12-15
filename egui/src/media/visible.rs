@@ -79,7 +79,7 @@ impl Media {
         rows: &[usize],
         automatic_online: bool,
     ) {
-        let connected = automatic_online && self.api.connected;
+        let connected = automatic_online && self.api.connected && self.prefs.check_online;
         let checks = &mut self.cards;
         let rows = &rows[..rows.len().min(100)];
         if checks.connected != connected {

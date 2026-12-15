@@ -14,12 +14,13 @@ use std::{
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
-pub(super) struct Preferences {
+pub(crate) struct Preferences {
     pub folder: Option<PathBuf>,
     pub remember_folder: bool,
     pub reveal: bool,
     pub launchers: Launchers,
     pub volume: f32,
+    pub check_online: bool,
 }
 
 impl Default for Preferences {
@@ -30,12 +31,9 @@ impl Default for Preferences {
             reveal: false,
             launchers: Launchers::default(),
             volume: 0.5,
+            check_online: true,
         }
     }
-}
-
-pub(super) fn directory() -> Option<PathBuf> {
-    directories::BaseDirs::new().map(|base| base.data_local_dir().join("dev.score-explorer.egui"))
 }
 
 impl Preferences {
@@ -109,6 +107,13 @@ impl Media {
             .checkbox(&mut self.prefs.reveal, "Show in folder after exporting")
             .changed()
         {
+            self.save();
+        }
+
+        if ui.checkbox(&mut self.prefs.check_online, "Check online when a local replay is missing")
+            .on_hover_text("Check visible cards automatically when connected to osu!. You can still check individual scores manually.")
+            .changed() {
+            self.clear_cards();
             self.save();
         }
 
@@ -196,6 +201,30 @@ impl Media {
     fn api_settings(&mut self, ui: &mut Ui) {
         ui.heading("osu! API connection");
         ui.label("One connection for online replays and missing beatmap lookup. Your friends do not need to sign in.");
+        if cfg!(windows)
+            && self.settings_dir.is_some()
+            && !self.api.saved
+            && !self.api.connected
+            && let Some(source) = crate::library_tools::installed_path()
+        {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(!self.busy(), Button::new("Use saved Tauri connection"))
+                    .clicked()
+                {
+                    match self.cache_path() {
+                        Ok(cache) => {
+                            self.secret.clear();
+                            self.start(ui.ctx(), move || {
+                                api_settings::import_connection(&source, &cache).map(Done::Api)
+                            });
+                        }
+                        Err(error) => self.feedback = error,
+                    }
+                }
+                ui.label("Copy encrypted details for this Windows account. You'll stay offline until you connect.");
+            });
+        }
         ui.label("1. Sign in to the osu! website.");
         ui.horizontal_wrapped(|ui| {
             ui.label("2. Open");

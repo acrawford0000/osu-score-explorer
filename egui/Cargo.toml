@@ -20,6 +20,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 csv = "1"
 open = "5"
 unicode-width = "0.2"
+rusty-leveldb = { version = "4.0.2", default-features = false }
 
 [dev-dependencies]
 egui_system_font_provider = "0.38"

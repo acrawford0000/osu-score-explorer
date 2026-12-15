@@ -2,6 +2,8 @@
 
 The application uses Tauri, tauri-plugin-opener, Rayon, Svelte, Lucide, osu-db, rosu-pp, rosu-mods, SQLite and rusqlite, reqwest/rustls, zip, and the Realm JavaScript SDK. Their copyright notices and license terms remain with their respective projects and packages.
 
+The native preview uses egui and eframe for its interface. It reads a copy of the installed app’s settings using [rusty-leveldb](https://crates.io/crates/rusty-leveldb). Its MIT notice is in `licenses/rusty-leveldb-MIT.txt`.
+
 Concurrent beatmap downloads use [osu-downloader](https://github.com/DesireThings/osu-shelf-legacy/tree/17ee63688d6b29bc8dede70be92aac44534fdc18/osu-downloader), derived from uwuclxdy/osu-downloader, under MIT OR Apache-2.0. The included MIT notice is in `licenses/osu-downloader-MIT.txt`. Public mirrors are independent services. Optional map identification uses osu! API v2.
 
 The 2026 calculator uses [Raregendary/rosu-pp-gemini](https://github.com/Raregendary/rosu-pp-gemini/tree/ba1741510d798c35f86b8aec6e026d5cb5399571), derived from MaxOhn/rosu-pp, under MIT. Its included notice is in `licenses/rosu-pp-MIT.txt`. This community Rust port is independent of the official lazer C# engine.

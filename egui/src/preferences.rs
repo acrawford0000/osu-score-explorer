@@ -5,16 +5,20 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Search {
     pub filter: Filter,
     pub account: Option<String>,
+    pub default_player: bool,
+    pub linked_from: Option<String>,
 }
 impl Search {
     pub fn capture(filter: &Filter, data: &Catalog) -> Self {
         Self {
             filter: filter.clone(),
+            default_player: false,
+            linked_from: None,
             account: filter
                 .account
                 .and_then(|i| data.players.get(i))
@@ -27,10 +31,16 @@ impl Search {
             return Err("Invalid game mode in this saved search.".into());
         }
         if let Some(key) = &self.account {
-            let Some(i) = data.players.iter().position(|p| &p.key == key) else {
+            let Some(i) = data.account_for(key).or_else(|| {
+                self.linked_from
+                    .as_deref()
+                    .and_then(|k| data.account_for(k))
+            }) else {
                 return Err("This search belongs to a player outside this library.".into());
             };
             f.account = Some(i);
+        } else if self.default_player {
+            f.account = data.default_player;
         }
         Ok(f)
     }
@@ -45,6 +55,10 @@ pub struct Preferences {
     pub cards: bool,
     pub native: bool,
     pub theme: usize,
+    pub metric: crate::query::Sort,
+    pub recovery_folder: String,
+    pub recovery_suggested: bool,
+    pub migration: Option<crate::migration::Report>,
     #[serde(skip)]
     pub path: Option<PathBuf>,
 }
@@ -57,11 +71,31 @@ impl Default for Preferences {
             cards: false,
             native: false,
             theme: 0,
+            metric: crate::query::Sort::Stars,
+            recovery_folder: String::new(),
+            recovery_suggested: false,
+            migration: None,
             path: None,
         }
     }
 }
 impl Preferences {
+    pub fn keep_unavailable(&mut self, search: Search) -> String {
+        let key = search.account.as_deref().unwrap_or("unknown");
+        let base = format!("Unavailable player ({key})");
+        let mut name = base.clone();
+        let mut n = 1;
+        while let Some(existing) = self.saved.get(&name) {
+            if *existing == search {
+                return name;
+            }
+            n += 1;
+            name = format!("{base} {n}");
+        }
+        self.saved.insert(name.clone(), search);
+        name
+    }
+
     pub fn home() -> Option<PathBuf> {
         directories::BaseDirs::new().map(|d| d.data_local_dir().join("dev.score-explorer.egui"))
     }

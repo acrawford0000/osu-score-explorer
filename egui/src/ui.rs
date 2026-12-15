@@ -14,6 +14,7 @@ use crate::{
     query::{Advanced, Cleared, ModPolicy},
 };
 mod cards;
+mod import;
 mod insights;
 mod sharing;
 mod table;
@@ -39,11 +40,20 @@ pub struct Desk {
     prioritized: Vec<usize>,
     show_exit: bool,
     floating: bool,
+    confirm_import: bool,
     reassign: bool,
 
     saved_changes: bool,
 }
 impl Desk {
+    pub fn restore(imported: bool, current: Option<&Search>) -> Self {
+        Self {
+            reassign: imported,
+            advanced: current.is_some_and(|s| s.filter.extra != Advanced::default()),
+            ..Default::default()
+        }
+    }
+
     pub fn open(&mut self, index: usize) {
         self.detail = Some(index);
         self.attempts = None;
@@ -68,13 +78,19 @@ impl Explorer {
     }
 
     pub fn save_preferences(&mut self) {
+        if let Err(error) = self.try_save_preferences() {
+            self.desk.message = Some(error);
+        }
+    }
+
+    fn try_save_preferences(&mut self) -> Result<(), String> {
         self.prefs.romanized = self.romanized;
+        self.prefs.metric = self.analysis.metric;
+        self.prefs.recovery_folder = self.tools.recovery_folder().to_owned();
         if let Some(r) = &self.results {
             self.prefs.current = Some(crate::preferences::Search::capture(&self.filter, &r.data));
         }
-        if let Err(error) = self.prefs.save() {
-            self.desk.message = Some(error);
-        }
+        self.prefs.save()
     }
 }
 
@@ -830,6 +846,7 @@ impl Explorer {
                 if self.analysis.page == Page::Settings {
                     ScrollArea::vertical().id_salt("settings").show(ui, |ui| {
                         themes::choose(ui, &mut self.prefs.theme);
+                        self.import_controls(ui, busy || self.pending);
                         ui.separator();
                         let player = self
                             .results
@@ -910,11 +927,15 @@ impl Explorer {
             let changed = self.path != path;
             self.desk.reassign = !changed && writable;
             if changed {
+                let keep_filters =
+                    writable || crate::library_tools::installed_path().as_ref() == Some(&self.path);
                 self.custom = false;
-                self.filter = Filter::default();
-                self.version_reset();
+                if !keep_filters {
+                    self.filter = Filter::default();
+                    self.version_reset();
+                    self.prefs.current = None;
+                }
                 self.prefs.native = crate::library_tools::native_path().as_ref() == Some(&path);
-                self.prefs.current = None;
                 self.path = path;
             }
             self.reload(&ctx);

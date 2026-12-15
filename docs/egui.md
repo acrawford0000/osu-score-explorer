@@ -11,11 +11,23 @@ Open **Score Explorer.exe** from the native preview folder. Leave **Score Explor
 3. Under **Game sources**, add or check the stable and lazer folders. Save them, then select **Rescan all**. Normal rescans reuse unchanged beatmaps and calculations. **Reload library** refreshes the display from disk.
 4. The **Native** badge confirms which library is active. Choose **View installed library** to go back. The two libraries change independently.
 
-The copy includes committed scores, source folders and account links. It leaves interrupted imports, active download queues and saved API access with the original app. Set your own recovery destination before downloading maps. Only one native window can edit the library at a time.
+The copy includes committed scores, source folders, calculator selection and account links. Interrupted imports and queued downloads stay with the original app. Only one native window can edit the library at a time.
+
+## Bringing your settings over
+
+The first normal launch on Windows reads the installed Tauri profile using a temporary in-memory copy. It imports the current search and filters, saved searches, theme, view, title language, progression metric, volume, replay preferences and beatmap download folder. Retry lists keep their order, notes, completion marks, dismissed maps, star caps and mod choices for each player and mode. A pin stays visible even when its score is unavailable.
+
+The import runs once. Existing native settings, notes and searches take priority. The two apps then save independently, so removing a pin in the preview sticks. For a later transfer, open **Library & settings → Import from the installed Tauri app**.
+
+- **Merge searches and retries** adds missing entries. This can bring back pins you removed in the preview.
+- **Use Tauri settings too…** saves a backup in a `before-import-` folder under the native preferences directory before replacing display, filter and replay settings. Searches and retries still merge.
+- If the profile changed during import, close the Tauri app and try the import again.
+
+To reuse an encrypted Windows connection, choose **Use saved Tauri connection** under **osu! API connection**, then **Connect osu! API** to go online. Confirm the destination in **Missing beatmaps** before enabling automatic downloads.
 
 ## Everyday controls
 
-- **Explore scores** starts in the table to keep memory low. Use **Cards** for artwork and replay buttons. Select a row, then **Attempts, replay & more** for playback, replay export, pinning and attempt comparisons. Ctrl+F searches both title spellings.
+- **Explore scores** restores your view. Choose **Table** for lower memory use or **Cards** for artwork and replay buttons. Select a row, then **Attempts, replay & more** for playback, replay export, pinning and attempt comparisons. Ctrl+F searches both title spellings.
 - Move through the table with arrow keys, Home, End, Page Up or Page Down. Hold Shift for ten pages. Ctrl+click to select plays, then open **Share** to copy them or export all matches to CSV.
 - **Progression** uses the current filters. Select a year or month to see the plays behind its average. **Full history** temporarily ignores Explore filters. **Compare players** and **Retry list** always consider the full history for their selected players and modes.
 - Launch with `--retry-list` to open the default player's osu!standard suggestions. A writable native library checks connected folders for new scores, skips automatic downloads and preserves interrupted scans.
@@ -23,9 +35,9 @@ The copy includes committed scores, source folders and account links. It leaves 
 
 ## Preview limits
 
-The Windows auto-updater currently distributes the Tauri build. This preview receives updates through new native builds. The two apps keep their own display preferences, saved searches, retry lists and API connections. Copying the library does not import WebView settings or retry notes.
+The Windows auto-updater currently distributes the Tauri build. This preview receives updates through new native builds. Update settings and pending installers stay with Tauri.
 
-On Windows, the writable index is in `%LOCALAPPDATA%\dev.score-explorer.native`. Native preferences and saved retries are in `%LOCALAPPDATA%\dev.score-explorer.egui`. Passing an arbitrary SQLite file on the command line keeps its library and filter settings separate for that session.
+On Windows, the writable index is in `%LOCALAPPDATA%\dev.score-explorer.native`. Native preferences and saved retries are in `%LOCALAPPDATA%\dev.score-explorer.egui`. Passing a SQLite file on the command line skips automatic migration and uses session-only settings and retries.
 
 ## Build and test
 
@@ -60,6 +72,12 @@ For local diagnostics, set `SCORE_EXPLORER_PREVIEW_DB` to a saved library. The c
 ```powershell
 cargo test --manifest-path egui/Cargo.toml --locked --release compare_native_and_desktop_catalogs -- --ignored --nocapture
 cargo test --manifest-path egui/Cargo.toml --locked --release library_preview -- --ignored --nocapture
+```
+
+To test first launch with the installed Windows profile, set `SCORE_EXPLORER_PREVIEW_DB` to the installed `library.sqlite` and `SCORE_EXPLORER_WEBVIEW_SNAPSHOT` to its sibling `EBWebView\Default\Local Storage\leveldb` directory. The test uses a temporary destination, restores the selected view, and opens the retry list. Set `SCORE_EXPLORER_MEASURE_IDLE=1` to pause briefly in each view for memory sampling.
+
+```powershell
+cargo test --manifest-path egui/Cargo.toml --locked --release installed_profile_to_temporary_preview -- --ignored --nocapture
 ```
 
 Set `SCORE_EXPLORER_CAPTURE` to a local PNG path for offscreen screenshots. Keep them outside the repository because they include player and score information. The test renderer uses wgpu. The app uses Glow. Headless timings exclude the live desktop window and graphics driver.

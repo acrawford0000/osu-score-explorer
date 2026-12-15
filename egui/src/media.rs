@@ -1,6 +1,6 @@
 //! Native playback and replay actions. Heavy work starts only after an action.
 mod audio;
-mod preferences;
+pub(crate) mod preferences;
 mod visible;
 
 use self::{audio::Playback, preferences::Preferences};
@@ -83,7 +83,16 @@ pub struct Media {
 
 impl Default for Media {
     fn default() -> Self {
-        let settings_dir = (!cfg!(test)).then(preferences::directory).flatten();
+        Self::isolated()
+    }
+}
+
+impl Media {
+    pub fn isolated() -> Self {
+        Self::from_home(None)
+    }
+
+    pub fn from_home(settings_dir: Option<PathBuf>) -> Self {
         let (prefs, feedback) = match settings_dir.as_deref().map(Preferences::read).transpose() {
             Ok(prefs) => (prefs.unwrap_or_default(), String::new()),
             Err(error) => (Preferences::default(), error),
@@ -115,6 +124,11 @@ impl Media {
 
     pub fn busy(&self) -> bool {
         self.job.is_some()
+    }
+
+    pub fn apply_preferences(&mut self, prefs: Preferences) {
+        self.prefs = prefs;
+        self.clear_cards();
     }
 
     pub fn playing(&self) -> bool {

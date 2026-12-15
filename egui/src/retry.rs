@@ -1,4 +1,5 @@
 mod algorithm;
+mod import;
 
 use std::{
     collections::HashMap,
@@ -51,7 +52,15 @@ impl<'a> Attempt<'a> {
 struct Goal {
     map: String,
     gameplay_lazer: bool,
+    #[serde(deserialize_with = "read_rules")]
     rules: String,
+}
+
+fn read_rules<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    let mut mods: Vec<(String, serde_json::Value)> =
+        serde_json::from_str(&text).map_err(serde::de::Error::custom)?;
+    Ok(crate::catalog::canonical_rules(&mut mods))
 }
 
 impl Goal {

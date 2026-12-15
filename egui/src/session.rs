@@ -20,6 +20,7 @@ pub struct Results {
     pub error: Option<String>,
     pub report: Report,
     pub account: Option<usize>,
+    unavailable: Option<String>,
 }
 
 type Request = (u64, Filter, Analysis, bool);
@@ -53,13 +54,17 @@ impl Worker {
                     let result = match &data {
                         Err(error) => Err(error.clone()),
                         Ok(data) => {
+                            let mut unavailable = None;
                             if restoring && initial == 1 && active.is_none() {
                                 filter.account = data.default_player;
                             } else if let Some(key) = active.as_ref()
                                 && filter.account.is_none()
                                 && restoring
                             {
-                                filter.account = data.players.iter().position(|p| p.key == *key);
+                                filter.account = data.account_for(key);
+                                if filter.account.is_none() && !key.is_empty() {
+                                    unavailable = Some(key.clone());
+                                }
                             }
                             let (rows, report, error) =
                                 match analysis.run(data, &filter, &mut order) {
@@ -72,6 +77,7 @@ impl Worker {
                                 report,
                                 error,
                                 account: filter.account,
+                                unavailable,
                             })
                         }
                     };
@@ -123,9 +129,15 @@ impl Explorer {
         retry: bool,
     ) -> Self {
         let mut tools = crate::library_tools::LibraryTools::default();
-        let media = crate::media::Media::default();
+        let home = prefs.path.as_deref().and_then(|p| p.parent());
+        let media = if custom {
+            crate::media::Media::isolated()
+        } else {
+            crate::media::Media::from_home(home.map(|p| p.to_owned()))
+        };
+        tools.set_recovery_folder(&prefs.recovery_folder);
         tools.set_service(media.service());
-        let retries = if !custom && let Some(home) = Preferences::home() {
+        let retries = if !custom && let Some(home) = home {
             crate::retry::Retries::load(home.join("retries.json"))
         } else {
             Default::default()
@@ -134,14 +146,21 @@ impl Explorer {
             initial_player: prefs
                 .current
                 .as_ref()
+                .filter(|s| !s.default_player)
                 .map(|s| s.account.clone().unwrap_or_default()),
-            analysis: Analysis::default(),
+            analysis: Analysis {
+                metric: prefs.metric,
+                ..Default::default()
+            },
             tools,
             media,
             retries,
             custom,
             startup_retry: (!custom && prefs.native).then_some(retry),
-            desk: Default::default(),
+            desk: crate::ui::Desk::restore(
+                !custom && prefs.migration.is_some(),
+                prefs.current.as_ref(),
+            ),
             player_search: String::new(),
             filter: prefs
                 .current
@@ -241,6 +260,15 @@ impl Explorer {
                         Ok(r) => {
                             // The previous list can still be clicked while this search is running.
                             self.selection = None;
+                            if let Some(missing) = &r.unavailable {
+                                let mut saved =
+                                    crate::preferences::Search::capture(&self.filter, &r.data);
+                                saved.account = Some(missing.clone());
+                                let name = self.prefs.keep_unavailable(saved);
+                                self.desk.message = Some(format!(
+                                    "Player missing or ambiguous. Showing all players. Find “{name}” in Saved searches."
+                                ));
+                            }
                             self.filter.account = r.account;
                             self.results = Some(r);
                             self.scroll_to = Some(0);

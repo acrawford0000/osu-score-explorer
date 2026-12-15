@@ -9,15 +9,15 @@ use std::{
     time::SystemTime,
 };
 
+use rusqlite::{Connection, OptionalExtension};
 #[cfg(any(test, feature = "desktop"))]
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "desktop")]
 use tauri::{AppHandle, Manager, State};
 #[cfg(feature = "desktop")]
 use tauri_plugin_dialog::DialogExt;
 
-#[cfg(any(test, feature = "desktop"))]
 const SETTINGS_KEY: &str = "replay_launchers_v1";
 const RECENT_EXPORTS: usize = 128;
 
@@ -97,8 +97,7 @@ impl Launchers {
     }
 }
 
-#[cfg(any(test, feature = "desktop"))]
-fn read_settings(db: &Connection) -> Result<Launchers, String> {
+pub fn read_settings(db: &Connection) -> Result<Launchers, String> {
     let saved: Option<String> = db
         .query_row(
             "SELECT data FROM metadata WHERE key=?1",

@@ -108,6 +108,35 @@ fn acronym(name: &str) -> String {
     }
 }
 
+/// Match JSON.stringify's integer-valued numbers even when lazer wrote 1.0.
+/// Normalize only mod settings, never score IDs or other user data.
+pub(crate) fn canonical_rules(mods: &mut [(String, serde_json::Value)]) -> String {
+    use serde_json::Value;
+    fn normalize(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                map.sort_keys();
+                map.values_mut().for_each(normalize);
+            }
+            Value::Array(items) => items.iter_mut().for_each(normalize),
+            Value::Number(n) if n.is_f64() => {
+                if let Some(float) = n.as_f64()
+                    && float.fract() == 0.
+                    && float.abs() <= 9_007_199_254_740_991.0
+                {
+                    *value = Value::from(float as i64);
+                }
+            }
+            _ => {}
+        }
+    }
+    mods.sort_by(|a, b| a.0.cmp(&b.0));
+    for (_, v) in mods.iter_mut() {
+        normalize(v);
+    }
+    serde_json::to_string(mods).expect("JSON mod settings are serializable")
+}
+
 impl Rules {
     fn new(bits: u32, json: &str, gameplay_lazer: bool, display: &str) -> Self {
         let mut mods: Vec<(String, serde_json::Value)> = Vec::new();
@@ -135,10 +164,7 @@ impl Rules {
             }
         }
         let names = mods.iter().map(|(name, _)| name.clone()).collect();
-        mods.sort_by(|a, b| a.0.cmp(&b.0));
-        let canonical = serde_json::to_string(&mods)
-            .expect("JSON mod settings are serializable")
-            .into();
+        let canonical = canonical_rules(&mut mods).into();
         Self {
             bits,
             json: json.into(),
@@ -169,6 +195,34 @@ pub struct Target<'a> {
 }
 
 impl Catalog {
+    pub fn account_for(&self, key: &str) -> Option<usize> {
+        if let Some(index) = self.players.iter().position(|p| p.key == key) {
+            return Some(index);
+        }
+        if key.starts_with("id:") {
+            return None;
+        }
+        // A formerly unlinked player may now have an ID in the native copy.
+        // Use only complete, unambiguous aliases for filters. Transferring a
+        // pinned goal requires its exact original score and rules instead.
+        let needle = key
+            .strip_prefix("name:")
+            .unwrap_or(key)
+            .trim()
+            .to_lowercase();
+        if needle.is_empty() {
+            return None;
+        }
+        let mut matches = self
+            .players
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.search.lines().any(|a| a == needle))
+            .map(|(i, _)| i);
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+
     pub fn target(&self, index: usize, any: bool) -> Target<'_> {
         let p = &self.plays[index];
         let hash = &self.songs[p.song].hash;
@@ -238,7 +292,7 @@ impl Catalog {
                 players.push(Player {
                     name: name.clone(),
                     key: key.clone(),
-                    search: aliases.join(" "),
+                    search: aliases.join("\n"),
                 });
                 players.len() - 1
             });

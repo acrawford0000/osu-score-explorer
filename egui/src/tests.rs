@@ -169,9 +169,17 @@ type Browser = Harness<'static, Explorer>;
 fn harness(path: &Path, size: [f32; 2], scale: f32) -> Browser {
     let ctx = egui::Context::default();
     let state = Explorer::new(path.to_path_buf(), &ctx);
+    harness_with_state(state, size, scale)
+}
+
+pub(crate) fn harness_with_state(state: Explorer, size: [f32; 2], scale: f32) -> Browser {
+    let theme = state.prefs.theme;
     let mut h = Harness::builder()
-        .with_context_setup(|ctx| {
-            ui::apply_theme(ctx, 0);
+        // Card thumbnails and replay badges can finish on different frames.
+        // Keep a finite repaint limit while allowing the last visible rows to settle.
+        .with_max_steps(32)
+        .with_context_setup(move |ctx| {
+            ui::apply_theme(ctx, theme);
             ctx.add_font_provider(Arc::new(
                 egui_system_font_provider::SystemFontProvider::new(),
             ));
@@ -184,7 +192,7 @@ fn harness(path: &Path, size: [f32; 2], scale: f32) -> Browser {
     h
 }
 
-fn settle(h: &mut Browser) {
+pub(crate) fn settle(h: &mut Browser) {
     let deadline = Instant::now() + Duration::from_secs(45);
     h.step();
     while h.state().pending

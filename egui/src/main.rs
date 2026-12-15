@@ -4,6 +4,7 @@ mod analysis;
 mod catalog;
 mod library_tools;
 mod media;
+mod migration;
 mod preferences;
 mod query;
 mod retry;
@@ -20,15 +21,22 @@ fn launch_options() -> (PathBuf, Preferences, bool, bool, Option<String>) {
     if let Some(path) = std::env::args_os().skip(1).find(|s| s != "--retry-list") {
         return (path.into(), Preferences::default(), true, retry, None);
     }
-    let (prefs, warning) =
-        match Preferences::home().map(|root| Preferences::open(&root.join("settings.json"))) {
-            Some(Ok(prefs)) => (prefs, None),
-            Some(Err(e)) => (Preferences::default(), Some(e)),
-            None => (
-                Preferences::default(),
-                Some("No user data directory is available.".into()),
-            ),
-        };
+    let (prefs, warning) = match Preferences::home().map(|root| {
+        if cfg!(windows)
+            && let Some(installed) = migration::installed_root()
+        {
+            migration::first_launch(&root, &installed)
+        } else {
+            Preferences::open(&root.join("settings.json")).map(|prefs| (prefs, None))
+        }
+    }) {
+        Some(Ok(loading)) => loading,
+        Some(Err(e)) => (Preferences::default(), Some(e)),
+        None => (
+            Preferences::default(),
+            Some("No user data directory is available.".into()),
+        ),
+    };
     let path = library_tools::native_path()
         .filter(|p| prefs.native && p.is_file())
         .or_else(library_tools::installed_path)

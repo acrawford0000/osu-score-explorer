@@ -81,6 +81,12 @@ struct Outcome {
 }
 
 impl LibraryTools {
+    pub fn set_recovery_folder(&mut self, folder: &str) {
+        self.target_folder = folder.to_owned();
+    }
+    pub fn recovery_folder(&self) -> &str {
+        &self.target_folder
+    }
     pub fn set_service(&mut self, service: Arc<Service>) {
         self.service = Some(service);
     }
