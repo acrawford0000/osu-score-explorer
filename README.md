@@ -10,7 +10,9 @@ Find the plays you almost nailed. Browse your **osu!stable and osu!lazer** score
 - **Build a retry list.** Rediscover close calls from years ago that fit how you play today, or pick your own goals.
 - **Track your progression.** See how your average PP, accuracy, and star ratings have changed over time.
 
-![Score Explorer showing score cards and the sidebar in the Bento theme](docs/images/explorer-bento.jpg)
+![SS chokes in Score Explorer showing accuracy, PP and estimated PP if FC for each play](docs/images/ss-chokes.png)
+
+![Progression chart showing average star rating by year from 2017 to 2026, with 2020 highlighted](docs/images/progression.png)
 
 ## Rediscover your library
 
