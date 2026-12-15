@@ -18,7 +18,7 @@ const MAX_ARCHIVE: u64 = 300 * 1024 * 1024;
 #[cfg(test)]
 use std::{collections::HashMap, io::Write};
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Selection {
     pub songs: String,
@@ -56,11 +56,11 @@ impl Options {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchInfo {
-    songs: String,
-    player: Option<String>,
-    player_label: Option<String>,
-    legacy: bool,
-    resumable: bool,
+    pub songs: String,
+    pub player: Option<String>,
+    pub player_label: Option<String>,
+    pub legacy: bool,
+    pub resumable: bool,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -479,6 +479,24 @@ fn install(
     }
     result
 }
+/// Reuse the current API connection for missing-map lookup when available.
+pub fn run_with_service(
+    path: &Path,
+    mut options: Options,
+    ctl: Arc<Controller>,
+    service: Option<&crate::online_replays::Service>,
+) -> Result<(), String> {
+    if let Some(credentials) = service
+        .map(|service| service.credentials())
+        .transpose()?
+        .flatten()
+    {
+        options.client_id = credentials.client_id;
+        options.client_secret = credentials.client_secret;
+    }
+    run(path, options, ctl)
+}
+
 pub fn run(path: &Path, options: Options, ctl: Arc<Controller>) -> Result<(), String> {
     queue::run(path, options, ctl)
 }

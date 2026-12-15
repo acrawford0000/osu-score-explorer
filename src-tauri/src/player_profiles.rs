@@ -139,14 +139,34 @@ pub struct Identity {
     pub accounts: Vec<players::Account>,
     pub assignments: Vec<(String, Option<u64>)>,
 }
+static REFRESH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn refresh(path: &Path, id: u64) -> Result<Identity, String> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = LOCK.lock().map_err(|e| e.to_string())?;
+    let _guard = REFRESH_LOCK.lock().map_err(|e| e.to_string())?;
+    refresh_inner(path, id)?;
+    let result = library::load(path)?;
+    Ok(Identity {
+        accounts: result.player_accounts,
+        assignments: result
+            .scores
+            .into_iter()
+            .map(|s| (s.id, s.player_id))
+            .collect(),
+    })
+}
+
+/// Refresh cached public account data without retaining a full score projection.
+pub fn refresh_metadata(path: &Path, id: u64) -> Result<(), String> {
+    let _guard = REFRESH_LOCK.lock().map_err(|e| e.to_string())?;
+    refresh_inner(path, id)
+}
+
+fn refresh_inner(path: &Path, id: u64) -> Result<(), String> {
     if id <= 1 {
         return Err("Choose a known osu! account".into());
     }
-    let initial = library::load(path)?;
-    if !initial.player_accounts.iter().any(|a| a.id == id) {
+    let accounts = library::load(path)?.player_accounts;
+    if !accounts.iter().any(|a| a.id == id) {
         return Err("Choose an imported or saved account".into());
     }
     let c = library::db(path)?;
@@ -161,8 +181,7 @@ pub fn refresh(path: &Path, id: u64) -> Result<Identity, String> {
     // conflicting known holders, not every opponent/replay author in the library.
     let mut names = target.aliases.clone();
     names.push(target.name);
-    let mut conflicts: Vec<_> = initial
-        .player_accounts
+    let mut conflicts: Vec<_> = accounts
         .iter()
         .filter(|a| {
             a.id != id
@@ -179,14 +198,5 @@ pub fn refresh(path: &Path, id: u64) -> Result<Identity, String> {
     for conflict in conflicts.into_iter().take(4) {
         let _ = fetch(&c, &client, conflict);
     }
-    drop(c);
-    let result = library::load(path)?;
-    Ok(Identity {
-        accounts: result.player_accounts,
-        assignments: result
-            .scores
-            .into_iter()
-            .map(|s| (s.id, s.player_id))
-            .collect(),
-    })
+    Ok(())
 }
