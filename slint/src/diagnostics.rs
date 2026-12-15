@@ -20,10 +20,11 @@ impl Probe<'_> {
         let start = Instant::now();
         loop {
             self.frame()?;
-            if !self.app.error.is_empty() {
+            if !self.app.error.is_empty() && !self.app.tools.busy() {
                 return Err(self.app.error.clone());
             }
-            if self.app.timeout() < 0 {
+            // A playing preview schedules a position update every 250 ms.
+            if matches!(self.app.timeout(), -1 | 250) {
                 return Ok(());
             }
             if start.elapsed() > Duration::from_secs(60) {
@@ -79,6 +80,7 @@ pub fn run(win: &mut Window, app: &mut App, dir: &Path) -> Result<(), String> {
     }
     let almost = p.app.rows.len();
     p.save("ss-chokes.png")?;
+    check_player(&mut p)?;
     if almost > 0 {
         p.click(392, 337)?;
         if p.app.popup != Popup::Detail {
@@ -264,6 +266,97 @@ pub fn run(win: &mut Window, app: &mut App, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn check_player(p: &mut Probe<'_>) -> Result<(), String> {
+    // A disconnected Rodio queue tests the real controls without opening a device.
+    let (player, _output) = rodio::Player::new();
+    player.append(rodio::source::SineWave::new(440.));
+    let (seek, requests) = mpsc::sync_channel(1);
+    let volume = p.app.prefs.volume;
+    p.app.media.playing = Some(media::Song {
+        player: Arc::new(player),
+        title: "Preview • audio controls".into(),
+        duration: Some(Duration::from_secs(200)),
+        seek,
+    });
+    p.click(143, 818)?;
+    if p.app.player_panel.is_none() {
+        return Err("Music panel did not open".into());
+    }
+    p.click(299, 942)?;
+    if !p
+        .app
+        .media
+        .playing
+        .as_ref()
+        .is_some_and(|s| s.player.is_paused())
+    {
+        return Err("Pause control failed".into());
+    }
+    p.click(423, 887)?;
+    if requests.try_recv() != Ok(Duration::from_secs(100)) {
+        return Err("Seek control failed".into());
+    }
+    p.click(503, 949)?;
+    if (p.app.prefs.volume - 0.757).abs() > 0.02 {
+        return Err("Volume slider failed".into());
+    }
+    p.win.simulate(1, 341, 854);
+    p.frame()?;
+    p.win.simulate(0, 811, 501);
+    p.frame()?;
+    p.win.simulate(2, 811, 501);
+    p.settle()?;
+    p.save("music.png")?;
+    p.click(1034, 497)?;
+    if p.app.player_panel.is_some() || p.app.popup != Popup::None {
+        return Err("Dragging the music panel lost the close target or opened a score".into());
+    }
+    p.app.media.playing = None;
+    p.app.prefs.volume = volume;
+    p.settle()
+}
+
+fn check_first_run(win: &mut Window, dir: &Path, root: &Path) -> Result<(), String> {
+    let absent = root.join("missing.sqlite");
+    let prefs = root.join("fresh.json");
+    let mut app = App::new(absent.clone(), Some(prefs), true);
+    let mut p = Probe {
+        win,
+        app: &mut app,
+        dir,
+        size: [1024, 700],
+    };
+    let start = Instant::now();
+    while p.app.loading.is_some() && start.elapsed() < Duration::from_secs(10) {
+        p.frame()?;
+        thread::sleep(Duration::from_millis(5));
+    }
+    if p.app.loading.is_some() || p.app.data.is_some() || absent.exists() {
+        return Err("Expected an empty first launch".into());
+    }
+    p.save("first-run.png")?;
+    p.click(504, 487)?;
+    if !p.app.prefs.native
+        || !p.app.tools.ready()
+        || p.app.analysis.page != Page::Settings
+        || p.app.settings_tab != 1
+    {
+        return Err(format!(
+            "New profile did not open Sources: {:?}",
+            p.app.tools.message()
+        ));
+    }
+    p.save("empty-sources.png")?;
+    // Free the isolated test path for the independent import-from-Tauri scenario.
+    let path = app.path.clone();
+    drop(app);
+    if path != root.join("library.sqlite") {
+        return Err("Unexpected test profile path".into());
+    }
+    std::fs::rename(path, root.join("first-run.sqlite")).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub fn smoke(captures: Option<PathBuf>) -> Result<(), String> {
     let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
     crate::tools::isolated(&temp)?;
@@ -280,6 +373,7 @@ pub fn smoke(captures: Option<PathBuf>) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     let prefs = temp.path().join("preferences.json");
     let mut win = Window::open(true)?;
+    check_first_run(&mut win, dir, temp.path())?;
     let mut app = App::new(original.clone(), Some(prefs.clone()), true);
     app.analysis.page = Page::Settings;
     let mut p = Probe {
@@ -353,6 +447,26 @@ pub fn smoke(captures: Option<PathBuf>) -> Result<(), String> {
     let saved = Settings::load(&prefs)?;
     if !saved.reveal || saved.theme != "nord" || !saved.native {
         return Err("Preferences did not persist".into());
+    }
+    drop(db);
+    drop(app);
+    let mut reopened = App::new(original.clone(), Some(prefs), true);
+    let mut p = Probe {
+        win: &mut win,
+        app: &mut reopened,
+        dir,
+        size: [1024, 700],
+    };
+    p.settle()?;
+    if !p.app.tools.ready()
+        || !p.app.prefs.reveal
+        || p.app.prefs.theme != "nord"
+        || p.app.path != temp.path().join("library.sqlite")
+        || score_explorer::sources::list(&score_explorer::library::db_for_inspection(&p.app.path)?)?
+            .len()
+            != 1
+    {
+        return Err("Reopening the native library lost preferences or sources".into());
     }
     let source =
         rusqlite::Connection::open_with_flags(original, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)

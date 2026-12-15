@@ -7,6 +7,8 @@ use crate::{
     window::{Rect, Ui, r},
 };
 mod browser;
+mod player;
+pub(crate) use player::PlayerPanel;
 mod screens;
 mod settings;
 mod sharing;
@@ -115,6 +117,8 @@ impl App {
         if u.i.action == 27 {
             if self.popup != Popup::None {
                 self.popup = Popup::None;
+            } else if self.player_panel.take().is_some() {
+                u.redraw = true;
             } else if self.analysis.drill.take().is_some() {
                 self.dirty = true
             } else {
@@ -191,7 +195,11 @@ impl App {
         u.rect(u.full(), 0, BG, NONE);
         let modal = self.popup != Popup::None;
         let banner = r(x, u.i.h - 54, w.min(760), 42);
-        u.blocked = modal;
+        if self.media.playing.is_none() {
+            self.player_panel = None;
+        }
+        let player_blocks = self.player_panel.as_mut().is_some_and(|p| p.captures(u.i));
+        u.blocked = modal || player_blocks;
         if !self.notice.is_empty() && u.click(banner) {
             self.notice.clear();
         }
@@ -212,7 +220,10 @@ impl App {
         }
         u.clip(u.full());
         u.blocked = false;
-        if !self.notice.is_empty() && !modal {
+        if !modal {
+            self.draw_player(u);
+        }
+        if !self.notice.is_empty() && !modal && !player_blocks {
             let b = banner;
             u.rect(b, 7, SIDE, PINK);
             u.label(r(x + 14, b.y, b.w - 48, b.h), &self.notice);
@@ -393,14 +404,25 @@ impl App {
                         s.player.pause()
                     }
                 }
-                if u.link(r(w - 78, b.y + 49, 47, 30), "Stop") {
+                if u.link(
+                    r(w - 109, b.y + 47, 30, 28),
+                    if self.player_panel.is_some() {
+                        "−"
+                    } else {
+                        "↗"
+                    },
+                ) && self.player_panel.take().is_none()
+                {
+                    self.player_panel = Some(PlayerPanel::new(w, h));
+                }
+                if u.link(r(w - 78, b.y + 47, 47, 28), "Stop") {
                     self.media.playing = None;
                 }
             }
         } else if self.media.playing.is_some()
-            && u.button(r(18, h - 138, w - 38, 32), "Stop music", false)
+            && u.button(r(18, h - 144, w - 38, 28), "Music controls", false)
         {
-            self.media.playing = None;
+            self.player_panel = Some(PlayerPanel::new(w, h));
         }
         if h > 790 {
             u.text(

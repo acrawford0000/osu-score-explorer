@@ -140,6 +140,7 @@ struct App {
     history: usize,
     art: media::Artwork,
     media: media::Media,
+    player_panel: Option<ui::PlayerPanel>,
     notice: String,
     dirty: bool,
     rerank: bool,

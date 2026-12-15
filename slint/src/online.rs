@@ -87,7 +87,7 @@ impl Online {
                 ),
                 Action::Connect => {
                     let credentials = Credentials {
-                        client_id: id.clone(),
+                        client_id: id,
                         client_secret: secret,
                     };
                     api_settings::connect(&cache, service, credentials)

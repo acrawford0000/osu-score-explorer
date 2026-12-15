@@ -142,7 +142,7 @@ pub struct Song {
     pub player: Arc<Player>,
     pub title: String,
     pub duration: Option<Duration>,
-    seek: mpsc::SyncSender<Duration>,
+    pub(crate) seek: mpsc::SyncSender<Duration>,
 }
 impl Song {
     pub fn seek_to(&self, fraction: f64) {

@@ -13,7 +13,7 @@ Browse stable and lazer scores, chart progress, compare players, and build a ret
 
 Slint keeps a separate database and preferences under `dev.score-explorer.slint`. On Windows the parent is `%LOCALAPPDATA%`, on macOS it is `~/Library/Application Support`, and on Linux it is `$XDG_DATA_HOME` or `~/.local/share`. Copied libraries evolve independently. Windows can import supported Tauri preferences, saved searches and retry lists from the local WebView profile once. Other systems start with fresh preferences. API credentials stay out of library copies.
 
-Online features are optional. Reconnect under **Library & settings** to save credentials using Windows DPAPI, macOS Keychain or Linux Secret Service. If secure storage is unavailable, a new connection can only last for the session. Linux also needs a desktop portal for folder selection, Fontconfig and suitable fonts for the scripts in your library. Use the next Slint archive for updates. Tauri’s built-in updater tracks the regular Windows edition.
+Online features are optional. Use **Library & settings → osu! API** to copy a saved Tauri connection explicitly or to save new credentials using Windows DPAPI, macOS Keychain or Linux Secret Service. If secure storage is unavailable, a new connection can only last for the session. Linux also needs a desktop portal for folder selection, Fontconfig and suitable fonts for the scripts in your library. Use the next Slint archive for updates. Tauri’s built-in updater tracks the regular Windows edition.
 
 ## Build and test
 
