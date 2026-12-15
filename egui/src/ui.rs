@@ -291,7 +291,14 @@ fn navigation(
         .clicked()
 }
 
-fn sidebar(ui: &mut Ui, f: &mut Filter, page: &mut Page, catalog: Option<&Catalog>, playing: bool) {
+fn sidebar(
+    ui: &mut Ui,
+    f: &mut Filter,
+    page: &mut Page,
+    catalog: Option<&Catalog>,
+    playing: bool,
+    theme: &mut usize,
+) {
     let height = ui.clip_rect().height();
     let row = ((height - 285.) / 10.).clamp(30., 42.);
     let compact = height < 760.;
@@ -390,11 +397,24 @@ fn sidebar(ui: &mut Ui, f: &mut Filter, page: &mut Page, catalog: Option<&Catalo
     ) {
         *page = Page::Settings;
     }
-    ui.label(
-        RichText::new(concat!("EGUI  PREVIEW     ", env!("CARGO_PKG_VERSION")))
-            .size(10.)
-            .color(palette(ui).sub),
-    );
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(concat!("EGUI  PREVIEW     ", env!("CARGO_PKG_VERSION")))
+                .size(10.)
+                .color(palette(ui).sub),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let dark = *theme == 1;
+            let label = if dark { "Light" } else { "Dark" };
+            if ui
+                .small_button(label)
+                .on_hover_text(format!("Switch to Explorer {label}"))
+                .clicked()
+            {
+                *theme = if dark { 2 } else { 1 };
+            }
+        });
+    });
 }
 
 fn sources(ui: &mut Ui, f: &mut Filter) {
@@ -1112,6 +1132,7 @@ impl Explorer {
                         &mut self.analysis.page,
                         self.results.as_ref().map(|r| r.data.as_ref()),
                         self.media.playing(),
+                        &mut self.prefs.theme,
                     );
                 });
             });

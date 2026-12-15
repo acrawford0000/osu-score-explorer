@@ -720,4 +720,18 @@ fn all_nine_appearance_choices_change_the_palette_and_survive_reopening() {
             "{name}"
         );
     }
+    h.get_by_label("Dark").click();
+    settle(&mut h);
+    assert_eq!(h.state().prefs.theme, 1);
+    h.get_by_label("Light").click();
+    settle(&mut h);
+    assert!(!h.ctx.global_style().visuals.dark_mode);
+    drop(h);
+    let mut h = open();
+    assert_eq!(h.state().prefs.theme, 2);
+    h.get_by_label("Dark").click();
+    settle(&mut h);
+    assert!(h.ctx.global_style().visuals.dark_mode);
+    drop(h);
+    assert_eq!(open().state().prefs.theme, 1);
 }
