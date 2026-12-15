@@ -4,6 +4,8 @@ Find the plays you almost nailed. Browse your **osu!stable and osu!lazer** score
 
 **[Download for Windows (x64)](https://github.com/acrawford0000/osu-score-explorer/releases/latest)** · Installer or portable ZIP
 
+[Compare memory and CPU use across Tauri, egui, Slint and Nuklear](docs/desktop-comparison.md)
+
 ## What should you play next?
 
 - **Find your chokes.** Jump straight to **SS chokes**, **1× miss chokes**, or **combo chokes**. Check **PP if FC** to see what a full combo could have been worth.
