@@ -87,6 +87,16 @@ pub(crate) fn runtime() -> Result<PathBuf, String> {
     };
     candidates.into_iter().chain(development).find(|p|p.join(NODE).is_file()&&p.join("import-lazer.cjs").is_file()).ok_or_else(||"The lazer reader runtime is missing. Keep Score Explorer.runtime next to the application.".into())
 }
+/// Keep Realm copies, sidecars and exports private to a single read.
+/// A failed or cancelled import releases the directory just like a successful one.
+pub(crate) fn workspace(library: &Path) -> Result<tempfile::TempDir, String> {
+    let root = library.parent().ok_or("Missing cache directory")?;
+    tempfile::Builder::new()
+        .prefix(".lazer-")
+        .tempdir_in(root)
+        .map_err(|e| format!("Cannot create temporary lazer workspace: {e}"))
+}
+
 pub(crate) fn snapshot(source: &Path, target: &Path) -> Result<(), String> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -343,10 +353,9 @@ pub(crate) fn scan_into(
     }
     session.control.checkpoint("Reading lazer snapshot", 0, 0)?;
     let runtime = runtime()?;
-    let scratch = path.parent().unwrap().join("lazer-import");
-    fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
-    let snapshot_path = scratch.join("snapshot.realm");
-    let export_path = scratch.join("scores.json");
+    let scratch = workspace(path)?;
+    let snapshot_path = scratch.path().join("snapshot.realm");
+    let export_path = scratch.path().join("scores.json");
     snapshot(&source, &snapshot_path)?;
     let mut command = Command::new(runtime.join(NODE));
     command
@@ -708,8 +717,6 @@ pub(crate) fn scan_into(
     }
     tx.commit().map_err(|e| e.to_string())?;
     rebuild_links(path)?;
-    let _ = fs::remove_file(snapshot_path);
-    let _ = fs::remove_file(export_path);
     Ok(crate::scan::Stats {
         calculated,
         unchanged,
@@ -896,6 +903,21 @@ pub fn rebuild_links(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn temporary_lazer_data_is_isolated_and_removed_after_read_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.sqlite");
+        let a = workspace(&db).unwrap();
+        let b = workspace(&db).unwrap();
+        let path = a.path().to_owned();
+        assert_ne!(path, b.path());
+        fs::write(path.join("snapshot.realm"), b"snapshot").unwrap();
+        assert!(snapshot(&dir.path().join("missing.realm"), &path.join("test.realm")).is_err());
+        drop(a);
+        assert!(!path.exists());
+        assert!(b.path().exists());
+    }
+
     #[test]
     fn caches_survive_adapter_metadata_changes_but_not_calculation_input_changes() {
         assert!(same_inputs(
