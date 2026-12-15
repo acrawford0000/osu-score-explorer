@@ -6,6 +6,7 @@ on:
       - 'egui/**'
       - 'nuklear/**'
       - 'src-tauri/src/**'
+      - 'src-tauri/Cargo.toml'
       - 'runtime/**'
       - 'scripts/package-native-unix.sh'
       - '.github/workflows/native-desktop.yml'
@@ -39,7 +40,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libgl1-mesa-dev libsdl2-dev libpango1.0-dev libcairo2-dev libxrandr-dev libxcursor-dev libxinerama-dev libssl-dev fonts-dejavu-core fonts-noto-cjk xvfb
+          sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxi-dev libgl1-mesa-dev libsdl2-dev libpango1.0-dev libcairo2-dev libxrandr-dev libxcursor-dev libxinerama-dev libssl-dev fonts-dejavu-core fonts-noto-cjk xvfb
       - name: macOS desktop dependencies
         if: runner.os == 'macOS' && github.ref_name == 'nuklear'
         run: brew install pkgconf sdl2 pango cairo
@@ -52,10 +53,8 @@ jobs:
       - name: Compile native client
         run: cargo build --manifest-path "$VARIANT/Cargo.toml" --release --locked
       - name: Package and smoke test
-        if: hashFiles('scripts/package-native-unix.sh') != ''
         run: bash scripts/package-native-unix.sh "$VARIANT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: hashFiles('scripts/package-native-unix.sh') != ''
         with:
           name: ${{ github.ref_name }}-${{ matrix.os }}
           path: |

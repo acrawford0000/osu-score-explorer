@@ -235,6 +235,17 @@ pub fn run(win: &mut Window, app: &mut App, dir: &Path) -> Result<(), String> {
         return Err("Theme switch failed".into());
     }
     p.save("light.png")?;
+    p.click(88, 123)?;
+    p.save("cards-light.png")?;
+    p.click(83, 620)?;
+    p.click(173, 670)?;
+    if p.app.prefs.theme != "dark" {
+        return Err("Quick dark mode failed".into());
+    }
+    p.click(173, 670)?;
+    if p.app.prefs.theme != "light" {
+        return Err("Quick light mode failed".into());
+    }
     p.click(838, 286)?;
     p.click(620, 146)?;
     p.click(257, 296)?;

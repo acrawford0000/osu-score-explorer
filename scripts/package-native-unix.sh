@@ -12,12 +12,14 @@ variant=$1
 case "$variant" in
     egui)
         title=egui
+        first_run='Choose "Set up library", then "Create empty native library".'
         create='Create empty native library'
         sources='Game sources'
         save='Save folders'
         ;;
     nuklear)
         title=Nuklear
+        first_run='Choose "Start a new library from stable or lazer".'
         create='Start an empty library'
         sources=Sources
         save='Save folder'
@@ -152,8 +154,10 @@ $base folder, then run
 Leave Score Explorer.runtime beside the executable. It contains Node.js
 and the Realm reader used for lazer imports.
 
-Open Library & settings. To start fresh, choose "$create"
-when offered. Under "$sources", add a stable folder with scores.db
+First run without a library? $first_run
+If viewing an existing library, open Library & settings to copy it or
+choose "$create" when available.
+Under "$sources", add a stable folder with scores.db
 or a lazer folder with client.realm. Choose "$save", then "Rescan all".
 If the game is updating its files, close it before trying the scan again.
 

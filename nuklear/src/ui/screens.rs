@@ -688,7 +688,12 @@ impl App {
             .get(p.id.as_ref())
             .is_some_and(|v| v.state == "available");
         if u.button(r(x + w - 131, y + 240, 108, 38), "Open in osu!", false) {
-            self.replay(d, self.detail, true, available);
+            self.replay(
+                d,
+                self.detail,
+                true,
+                available && self.art.cache.get(&self.detail).is_none_or(|t| !t.replay),
+            );
         }
         if self.online.state.connected {
             if available {

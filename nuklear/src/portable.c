@@ -12,9 +12,16 @@
 #define NK_INCLUDE_DEFAULT_ALLOCATOR
 #define NK_INCLUDE_STANDARD_IO
 #define NK_INCLUDE_STANDARD_BOOL
-#define NK_INPUT_MAX 1024
+#define NK_INPUT_MAX 4096
 #define NK_IMPLEMENTATION
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
 #include "nuklear.h"
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 typedef struct { int x, y, w, h; } Box;
 typedef struct { int w, h, x, y, wheel, action, clicked, down, ctrl; } Input;
@@ -61,7 +68,7 @@ static void make_fonts(void) {
     const int sizes[] = {10, 11, 12, 13, 14, 15, 16, 19, 24, 32, 16, 20};
     for (int i = 0; i < 12; ++i) {
         PangoFontDescription *font = g.fonts[i] = pango_font_description_new();
-        pango_font_description_set_family(font, "Inter, Helvetica Neue, Noto Sans, sans-serif");
+        pango_font_description_set_family(font, "Sans");
         pango_font_description_set_absolute_size(font, sizes[i] * PANGO_SCALE);
         if (i >= 4 && i <= 9)
             pango_font_description_set_weight(font, i == 7 ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_SEMIBOLD);
@@ -410,7 +417,10 @@ static void key_event(SDL_KeyboardEvent key) {
     case SDLK_v: k = NK_KEY_PASTE; down &= ctrl; break;
     default: return;
     }
-    nk_input_key(&g.ctx, k, down);
+    /* Nuklear treats two releases in the same frame as a press. Skip
+     * inactive shortcuts when ordinary letters arrive in one frame. */
+    if (down || nk_input_is_key_down(&g.ctx.input, k))
+        nk_input_key(&g.ctx, k, down);
 }
 
 static void button(int x, int y, int down) {
@@ -436,8 +446,11 @@ static int events(int timeout) {
                 nk_input_motion(&g.ctx, -1, -1);
             break;
         case SDL_KEYDOWN: case SDL_KEYUP:
+#ifdef __APPLE__
+            if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_q && (e.key.keysym.mod & KMOD_GUI))
+                return 0;
+#endif
             key_event(e.key);
-            if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_q && (e.key.keysym.mod & KMOD_GUI)) return 0;
             break;
         case SDL_TEXTINPUT: {
             const char *s = e.text.text;

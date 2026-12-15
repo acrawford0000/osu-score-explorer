@@ -279,6 +279,9 @@ impl App {
             d,
             if cards { &self.rows[start..end] } else { &[] },
         );
+        if cards && self.prefs.lookup && !u.blocked && !self.diagnostic {
+            self.online.visible(&self.path, d, &self.art, &self.visible);
+        }
         u.clip(r(x, y, w, (u.i.h - y).max(1)));
         for k in start..end {
             let i = self.rows[k];
@@ -351,7 +354,7 @@ impl App {
             r(x + 16, y + 15, 52, 22),
             1,
             1,
-            GOLD,
+            0xffd48a,
             &format!("★ {}", num(p.stars)),
         );
         let width = (p.mods.len() as i32 * 8 + 18).min(w - 100);
@@ -464,12 +467,26 @@ impl App {
             MUTED,
             &format!("{}    ·    {}", p.source(), p.player),
         );
-        if tile.is_some_and(|t| t.replay) {
+        let local = tile.is_some_and(|t| t.replay);
+        let online = !local
+            && self.online.state.connected
+            && self
+                .online
+                .checks
+                .get(p.id.as_ref())
+                .is_some_and(|s| s.state == "available");
+        if local || online {
             let save = r(x + w - 86, y + 284, 70, 23);
             u.rect(save, 4, if u.hover(save) { SIDE } else { NONE }, EDGE);
-            u.text(save, 1, 1, PINK, "↓  Replay");
+            u.text(
+                save,
+                1,
+                1,
+                PINK,
+                if online { "↓  Online" } else { "↓  Replay" },
+            );
             if over && u.click(save) {
-                self.export(d, i);
+                self.replay(d, i, false, online);
             }
         }
     }

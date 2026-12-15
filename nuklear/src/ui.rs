@@ -133,7 +133,7 @@ impl App {
             let b = r((u.i.w - 600) / 2, u.i.h / 2 - 90, 600, 190);
             u.rect(b, 12, PANEL, EDGE);
             u.text(r(b.x, b.y + 16, b.w, 40), 7, 1, TEXT, "score explorer");
-            if self.loading.is_some() {
+            if self.loading.is_some() || self.tools.busy() {
                 u.text(
                     r(b.x, b.y + 65, b.w, 32),
                     3,
@@ -142,7 +142,17 @@ impl App {
                     "Opening your score history…",
                 );
             } else {
-                u.text(r(b.x + 12, b.y + 62, 576, 30), 2, 1, SUB, &self.error);
+                u.text(
+                    r(b.x + 12, b.y + 62, 576, 30),
+                    2,
+                    1,
+                    SUB,
+                    if self.store.is_some() && !self.path.exists() {
+                        "Choose a previously indexed library or start with your osu! game folders."
+                    } else {
+                        &self.error
+                    },
+                );
                 if u.button(
                     r(b.x + 122, b.y + 118, 198, 38),
                     "Open library.sqlite",
@@ -158,16 +168,15 @@ impl App {
                 && !self.path.exists()
                 && self.loading.is_none()
                 && !self.working()
-            {
-                if u.button(
+                && u.button(
                     r(b.x + 136, b.y + 205, 328, 40),
                     "Start a new library from stable or lazer",
                     true,
-                ) {
-                    self.settings_tab = 1;
-                    self.analysis.page = Page::Settings;
-                    self.tools.bootstrap(None);
-                }
+                )
+            {
+                self.settings_tab = 1;
+                self.analysis.page = Page::Settings;
+                self.tools.bootstrap(None);
             }
             if let Some(msg) = self.tools.message() {
                 u.label(r(20, b.y + 252, u.i.w - 40, 28), msg);
@@ -283,7 +292,7 @@ impl App {
             u.text(r(29, b.y, 22, b.h), 10, 1, c, icon);
             u.text(r(61, b.y, w - 80, b.h), 3, 0, c, label);
             if i == 0 && w > 215 {
-                u.rect(r(w - 75, b.y + 12, 44, 18), 4, 0x52374c, NONE);
+                u.rect(r(w - 75, b.y + 12, 44, 18), 4, ACTIVE, NONE);
                 u.text(
                     r(w - 75, b.y + 12, 44, 18),
                     0,
@@ -347,7 +356,7 @@ impl App {
                 0,
                 0,
                 SUB,
-                play.map_or("Play a song from score details", |s| s.title.as_str()),
+                play.map_or("Play from score details", |s| s.title.as_str()),
             );
             let paused = play.is_none_or(|s| s.player.is_paused());
             let seconds = play.map_or(0, |s| s.player.get_pos().as_secs());
@@ -402,8 +411,25 @@ impl App {
             0,
             0,
             MUTED,
-            "N A T I V E     /     N U K L E A R",
+            "NUKLEAR     /     0.1.0",
         );
+        let switch = r(w - 55, h - 44, 37, 32);
+        if u.link(
+            switch,
+            if self.prefs.theme == "dark" {
+                "☀"
+            } else {
+                "☾"
+            },
+        ) {
+            self.prefs.theme = if self.prefs.theme == "dark" {
+                "light"
+            } else {
+                "dark"
+            }
+            .into();
+            self.save();
+        }
     }
     fn choose(&mut self, p: Popup) {
         self.popup = p;
@@ -562,8 +588,8 @@ impl App {
                 self.scroll = (((u.i.y - top - at) as i64 * max as i64) / (h - size).max(1) as i64)
                     .clamp(0, max as i64) as i32;
             }
-            u.rect(r(u.i.w - 15, top, 15, h), 0, 0x303030, NONE);
-            u.rect(bar, 5, 0x999999, NONE);
+            u.rect(r(u.i.w - 15, top, 15, h), 0, SIDE, NONE);
+            u.rect(bar, 5, MUTED, NONE);
         }
     }
 }

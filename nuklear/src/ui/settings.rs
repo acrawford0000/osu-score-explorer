@@ -43,6 +43,9 @@ impl App {
                 title,
                 self.settings_tab == i,
             ) {
+                if self.settings_tab != i {
+                    self.tools.clear_note();
+                }
                 self.settings_tab = i;
                 self.notice.clear();
                 self.scroll = 0;
@@ -214,7 +217,11 @@ impl App {
     fn appearance(&mut self, u: &mut Ui, b: Rect) {
         let Rect { x, y, w, .. } = b;
         u.text(r(x, y, w, 30), 6, 0, TEXT, "Appearance & session");
-        u.note(r(x,y+32,w,22),"Themes apply across the app. Your filters, sort order and layout are remembered on this device.");
+        u.note(r(x, y + 32, w, 22), if self.store.is_some() {
+            "Themes apply across the app. Your filters, sort order and layout are remembered on this device."
+        } else {
+            "Theme and layout changes apply to this session only."
+        });
         let cw = (w + 10) / 3;
         let mut changed = false;
         for (i, t) in THEMES.iter().enumerate() {

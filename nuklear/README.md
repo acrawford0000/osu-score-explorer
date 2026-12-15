@@ -1,27 +1,36 @@
 # Score Explorer · Nuklear preview
 
-A Windows x64 client for an existing Score Explorer library. It uses the Rust score engine with [Nuklear](https://github.com/Immediate-Mode-UI/Nuklear/releases/tag/v4.13.4) and Win32 GDI. It runs without WebView2, Node.js or a GPU renderer.
+Browse stable and lazer scores in cards or a table, find chokes, check projected FC pp and build a retry list. Select a period in **Progression** to explore the plays behind it or open **Compare players** to see shared maps.
 
-Open the executable to browse stable and lazer scores in cards or a table. Try **SS chokes**, open a score to see attempts and projected FC pp, or select a year in **Progression** to explore its scores. **Retry list** and **Compare players** use the same local history. Press **Ctrl+F** to search, **Esc** to go back and **F5** to reload.
+## Get started
 
-## Library and preferences
+Extract the entire archive. Open **Score Explorer Nuklear.exe** on Windows x64 or run `./score-explorer-nuklear` from the extracted folder on Linux x64 or Apple Silicon macOS. Keep **Score Explorer.runtime** beside the executable for lazer imports. Windows draws with GDI. See the [Linux and macOS dependencies](PORTABLE.md) for SDL2, Pango and Cairo.
 
-- The default library is `%LOCALAPPDATA%\dev.score-explorer.desktop\library.sqlite`. The preview opens it read-only. Use the installed app to scan folders, update calculations and manage linked accounts, then press **F5** here. Online services and auto-updates are outside this preview.
-- On first launch the preview tries to copy supported filters, view, romanization, volume, replay folder and retry lists from the installed app’s default WebView profile. It reads an in-memory snapshot and keeps independent preferences in `%LOCALAPPDATA%\dev.score-explorer.nuklear\preferences.json`. Later edits do not sync between apps.
-- Passing a specific `library.sqlite` on the command line starts a temporary session without importing or saving preferences. Only open trusted libraries. Local artwork, song and replay paths come from that library.
-- Use `--table` for the lowest memory use, or `--retry-list` to open standard retries directly. Artwork loads on demand for visible cards.
+1. With no existing library, choose **Start a new library from stable or lazer**. If you already use Score Explorer, browse its index read-only or choose **Library & settings → Copy saved library** for an independent, editable copy.
+2. Under **Sources**, add the stable folder containing `scores.db` or the lazer folder containing `client.realm`. Save the folder and choose **Rescan all**. Later scans reuse unchanged files and calculations.
+3. Open **Appearance** to choose from nine themes, set the volume or change the title language. Use the sun or moon in the sidebar to switch quickly. **Accounts** groups scores across username changes.
+
+**Ctrl+F** searches, **Esc** goes back and **F5** reloads. Launch with `--table` to minimize artwork memory, `--cards` to show covers or `--retry-list` to open standard retries. Passing a trusted `library.sqlite` path opens a temporary, read-only session without saving settings or retries.
+
+## Data and updates
+
+On first launch on Windows, the preview tries to import supported settings, filters and retry lists from the installed Tauri profile. Nuklear saves preferences and its own library under `%LOCALAPPDATA%\dev.score-explorer.nuklear` or the corresponding local data directory on other systems. Changes stay separate from the installed app.
+
+Browsing works offline. Online replay lookup and missing map identification use an optional osu! API connection. Credentials can be saved with Windows account protection. On Linux and macOS the connection lasts for the session. Download [Nuklear previews](https://github.com/acrawford0000/osu-score-explorer/releases?q=nuklear) manually and extract each to a new folder.
 
 ## Build and verify
 
-Use Rust 1.95 or newer with MSVC, the Visual Studio C++ build tools and the Windows SDK. Run these commands from the repository root.
+For Windows, use Rust 1.95 or newer with MSVC, the Visual Studio C++ build tools and the Windows SDK. From the repository root run
 
 ```powershell
 cargo build --manifest-path nuklear/Cargo.toml --locked --release
 cargo test --manifest-path nuklear/Cargo.toml --locked --release
 cargo clippy --manifest-path nuklear/Cargo.toml --locked --release --all-targets -- -D warnings
 $exe = ".\nuklear\target\release\score-explorer-nuklear.exe"
-& $exe
+& $exe --smoke-test
 ```
+
+The smoke test creates a temporary library and checks imports, settings, account links and each theme.
 
 For an optional data comparison, set `SCORE_EXPLORER_PREVIEW_DB` to the full path of an installed library. Run `cargo test --manifest-path nuklear/Cargo.toml --release --locked verify_installed_library -- --ignored --nocapture`. The test compares two loads of a temporary SQLite backup and reads supported preferences alongside the original database.
 

@@ -160,6 +160,9 @@ impl LibraryTools {
             self.start_scan(path, Some(settings.sources.clone()), false, None);
         }
     }
+    pub fn clear_note(&mut self) {
+        self.note = None;
+    }
     pub fn message(&self) -> Option<&str> {
         self.error
             .as_deref()

@@ -260,10 +260,10 @@ static LRESULT CALLBACK procedure(HWND win,UINT msg,WPARAM key,LPARAM l) {
         case VK_RIGHT:nk_input_key(&g.ctx,NK_KEY_RIGHT,down);break;
         case VK_HOME:nk_input_key(&g.ctx,NK_KEY_TEXT_LINE_START,down);break;
         case VK_END:nk_input_key(&g.ctx,NK_KEY_TEXT_LINE_END,down);break;
-        case 'A':nk_input_key(&g.ctx,NK_KEY_TEXT_SELECT_ALL,down&&ctrl);break;
-        case 'C':nk_input_key(&g.ctx,NK_KEY_COPY,down&&ctrl);break;
-        case 'X':nk_input_key(&g.ctx,NK_KEY_CUT,down&&ctrl);break;
-        case 'V':nk_input_key(&g.ctx,NK_KEY_PASTE,down&&ctrl);break;
+        case 'A':if((down&&ctrl)||nk_input_is_key_down(&g.ctx.input,NK_KEY_TEXT_SELECT_ALL))nk_input_key(&g.ctx,NK_KEY_TEXT_SELECT_ALL,down&&ctrl);break;
+        case 'C':if((down&&ctrl)||nk_input_is_key_down(&g.ctx.input,NK_KEY_COPY))nk_input_key(&g.ctx,NK_KEY_COPY,down&&ctrl);break;
+        case 'X':if((down&&ctrl)||nk_input_is_key_down(&g.ctx.input,NK_KEY_CUT))nk_input_key(&g.ctx,NK_KEY_CUT,down&&ctrl);break;
+        case 'V':if((down&&ctrl)||nk_input_is_key_down(&g.ctx.input,NK_KEY_PASTE))nk_input_key(&g.ctx,NK_KEY_PASTE,down&&ctrl);break;
         }
         return 0;
     }

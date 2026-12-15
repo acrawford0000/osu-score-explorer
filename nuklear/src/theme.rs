@@ -8,6 +8,7 @@ pub struct Theme {
 impl Theme {
     pub fn color(&self, c: i32) -> i32 {
         let slot = match c {
+            GOLD if matches!(self.id, "light" | "paper") => return 0x775100,
             BG => 0,
             SIDE => 1,
             PANEL => 2,
@@ -32,15 +33,15 @@ pub const THEMES: [Theme; 9] = [
         id: "dark",
         label: "Explorer Dark",
         colors: [
-            0x101115, 0x16171e, 0x1c1d26, 0x252733, 0x333541, 0xececf3, 0xb0afc1, 0x9696a6,
-            0xee86b3, 0x96e4b0, 0x3e2738,
+            0x101115, 0x131419, 0x191b22, 0x20222c, 0x292c35, 0xececf3, 0xb0afc1, 0x9696a6,
+            0xee86b3, 0x8bd5b2, 0x3e2738,
         ],
     },
     Theme {
         id: "light",
         label: "Explorer Light",
         colors: [
-            0xf7f7fa, 0xf0f0f5, 0xffffff, 0xe9e9f2, 0xd7d7e2, 0x242332, 0x555469, 0x686679,
+            0xf7f7fa, 0xffffff, 0xffffff, 0xf0eff5, 0xe2e1e9, 0x242332, 0x555469, 0x686679,
             0xb23970, 0x256c4a, 0xfbe5ef,
         ],
     },
@@ -48,8 +49,8 @@ pub const THEMES: [Theme; 9] = [
         id: "bento",
         label: "Bento",
         colors: [
-            0x2d394d, 0x252f40, 0x313f55, 0x3a4a62, 0x455b76, 0xfffaf8, 0xb5c9e2, 0x90a8c5,
-            0xff7892, 0x9ce2c3, 0x3a374a,
+            0x2d394d, 0x263041, 0x303e54, 0x3a4b65, 0x455870, 0xfffaf8, 0xb5c9e2, 0x90a8c5,
+            0xff7a90, 0xa6d7b9, 0x3a374a,
         ],
     },
     Theme {
@@ -88,7 +89,7 @@ pub const THEMES: [Theme; 9] = [
         id: "osu-web",
         label: "osu! Web Dark",
         colors: [
-            0x1c1719, 0x241e21, 0x30292d, 0x3e333a, 0x52434c, 0xf5e9ef, 0xcbbcc5, 0xb3a4ae,
+            0x1c1719, 0x221c20, 0x2a2226, 0x362b31, 0x49323d, 0xf5e9ef, 0xcbbcc5, 0xb3a4ae,
             0xff66aa, 0x99e699, 0x492d3e,
         ],
     },
@@ -96,7 +97,7 @@ pub const THEMES: [Theme; 9] = [
         id: "discord",
         label: "Discord Dark",
         colors: [
-            0x313338, 0x2b2d31, 0x393b40, 0x43464d, 0x50545e, 0xf2f3f5, 0xc4c8ce, 0xa1a6ae,
+            0x313338, 0x1e1f22, 0x2b2d31, 0x383a40, 0x45474f, 0xf2f3f5, 0xc4c8ce, 0xa1a6ae,
             0xa4adff, 0x70daa4, 0x404463,
         ],
     },

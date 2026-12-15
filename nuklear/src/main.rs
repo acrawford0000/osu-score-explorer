@@ -254,6 +254,7 @@ impl App {
         });
     }
     fn poll(&mut self) {
+        self.online.pending = false;
         self.online.poll();
         if let Some(path) = self.tools.poll() {
             if path != self.path {
@@ -357,7 +358,14 @@ impl App {
     fn detail(&mut self, data: &Catalog, index: usize) {
         self.notice.clear();
         self.detail = index;
-        if self.prefs.lookup && self.online.state.connected {
+        if self.prefs.lookup
+            && self.online.state.connected
+            && self.art.cache.get(&index).is_none_or(|t| !t.replay)
+            && !self
+                .online
+                .checks
+                .contains_key(data.plays[index].id.as_ref())
+        {
             self.online.check(&self.path, &data.plays[index].id);
         }
         self.popup = Popup::Detail;
@@ -462,7 +470,12 @@ impl App {
             0
         } else if self.loading.is_some() || self.art.pending || self.media.job.is_some() {
             16
-        } else if self.tools.busy() || self.online.busy() || self.retry_rescan || self.refresh_due {
+        } else if self.online.pending
+            || self.tools.busy()
+            || self.online.busy()
+            || self.retry_rescan
+            || self.refresh_due
+        {
             100
         } else if self.media.playing.is_some() {
             250
@@ -479,14 +492,14 @@ fn run() -> Result<(), String> {
     let mut probe = None;
     let mut source = None;
     let mut retry = false;
-    let mut table = false;
+    let mut cards = None;
     while let Some(arg) = args.next() {
         if arg == "--probe" {
             probe = Some(PathBuf::from(
                 args.next().ok_or("Specify a diagnostics output folder")?,
             ));
-        } else if arg == "--table" {
-            table = true
+        } else if arg == "--table" || arg == "--cards" {
+            cards = Some(arg == "--cards");
         } else if arg == "--retry-list" {
             retry = true
         } else if source.is_none() {
@@ -504,8 +517,8 @@ fn run() -> Result<(), String> {
     let path = source.unwrap_or_else(|| root.join("dev.score-explorer.desktop/library.sqlite"));
     let mut win = window::Window::open(probe.is_some())?;
     let mut app = App::new(path, store, probe.is_some());
-    if table {
-        app.prefs.cards = false;
+    if let Some(cards) = cards {
+        app.prefs.cards = cards;
     }
     if retry {
         app.retry_rescan = true;

@@ -18,6 +18,10 @@ pub struct Online {
     pub secret: String,
     pub message: String,
     pub checks: HashMap<String, Status>,
+    pub pending: bool,
+    viewport: Vec<usize>,
+    ready_at: Option<std::time::Instant>,
+    cooldown: Option<std::time::Instant>,
     job: Option<mpsc::Receiver<Result<Response, String>>>,
 }
 enum Response {
@@ -44,6 +48,9 @@ impl Online {
     }
     pub fn clear_checks(&mut self) {
         self.checks.clear();
+        self.viewport.clear();
+        self.pending = false;
+        self.cooldown = None;
     }
     fn start(
         &mut self,
@@ -111,6 +118,39 @@ impl Online {
                 .map(Response::Replay)
         });
     }
+    pub fn visible(
+        &mut self,
+        path: &Path,
+        d: &crate::catalog::Catalog,
+        art: &crate::media::Artwork,
+        visible: &[usize],
+    ) {
+        use std::time::{Duration, Instant};
+        self.pending = false;
+        if !self.state.connected || visible.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        if self.viewport != visible {
+            self.viewport.clear();
+            self.viewport.extend_from_slice(visible);
+            self.ready_at = Some(now + Duration::from_millis(375));
+        }
+        if self.busy() || self.cooldown.is_some_and(|t| t > now) {
+            return;
+        }
+        let next = visible.iter().copied().find(|i| {
+            art.cache.get(i).is_some_and(|tile| !tile.replay)
+                && !self.checks.contains_key(d.plays[*i].id.as_ref())
+        });
+        if let Some(i) = next {
+            if self.ready_at.is_some_and(|t| t > now) {
+                self.pending = true;
+                return;
+            }
+            self.check(path, &d.plays[i].id);
+        }
+    }
     pub fn poll(&mut self) {
         let Some(job) = &self.job else {
             return;
@@ -122,7 +162,11 @@ impl Online {
         };
         self.job = None;
         match result {
-            Err(e) => self.message = e,
+            Err(e) => {
+                self.message = e;
+                self.cooldown =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+            }
             Ok(Response::Settings(state)) => {
                 self.clear_checks();
                 self.client.clone_from(&state.client_id);
@@ -133,7 +177,15 @@ impl Online {
                 if self.checks.len() >= 512 {
                     self.checks.clear();
                 }
-                self.checks.insert(status.id.clone(), status);
+                if let Some(wait) = status.retry_after {
+                    self.cooldown = Some(
+                        std::time::Instant::now()
+                            + std::time::Duration::from_secs(wait.clamp(1, 3600)),
+                    );
+                    self.message = status.message;
+                } else {
+                    self.checks.insert(status.id.clone(), status);
+                }
             }
         }
     }
