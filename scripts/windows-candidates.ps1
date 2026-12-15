@@ -10,82 +10,102 @@ $version = $config.version
 $inputs = Get-Content "$PSScriptRoot/windows-build-inputs.json" -Raw | ConvertFrom-Json
 $revision = git -C $root rev-parse HEAD
 if ($LASTEXITCODE -or ($env:GITHUB_SHA -and $revision -ne $env:GITHUB_SHA)) { throw 'Unexpected source revision.' }
+if ($config.productName -cne 'Score Explorer') { throw 'Unexpected project name.' }
 if ($version -ne (Get-Content "$root/package.json" -Raw | ConvertFrom-Json).version) { throw 'Mismatched UI version.' }
 if (Test-Path -LiteralPath $Destination) { throw 'Use a fresh candidate destination.' }
 $setup = Join-Path $build "bundle/nsis/Score Explorer_$($version)_x64-setup.exe"
 $portable = Join-Path $build 'score-explorer.exe'
 $temp = [IO.Directory]::CreateTempSubdirectory('score-explorer-nsis-').FullName
-& 7z.exe x $setup "-o$temp" -y | Out-Null
-if ($LASTEXITCODE) { throw 'Cannot inspect NSIS.' }
+try {
+    & 7z.exe x $setup "-o$temp" -y | Out-Null
+    if ($LASTEXITCODE) { throw 'Cannot inspect NSIS.' }
 
-function Get-CandidateHash([string]$Path) {
-    (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
-}
+    function Get-CandidateHash([string]$Path) {
+        (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
+    }
 
-# Tauri patches the installed copy before bundling. Never interchange it
-# with the portable binary or change the marker after signing.
-$installed = Join-Path $temp 'score-explorer.exe'
-$raw = [IO.File]::ReadAllBytes($portable)
-$unknown = '__TAURI_BUNDLE_TYPE_VAR_UNK'
-$offset = [Text.Encoding]::Latin1.GetString($raw).IndexOf($unknown, [StringComparison]::Ordinal)
-if ($offset -lt 0) { throw 'Missing portable Tauri marker.' }
-[Text.Encoding]::ASCII.GetBytes('__TAURI_BUNDLE_TYPE_VAR_NSS').CopyTo($raw, $offset)
-if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($raw)) -ne (Get-CandidateHash $installed)) {
-    throw 'Installed EXE differs from the expected NSIS-marked app.'
-}
-if ((Get-CandidateHash "$temp/inspect-library.exe") -ne (Get-CandidateHash "$build/inspect-library.exe")) {
-    throw 'Unexpected diagnostic tool in installer.'
-}
-$thirdParty = @{
-    'Score Explorer.runtime/node.exe' = $inputs.nodeSha256
-    'Score Explorer.runtime/node_modules/realm/prebuilds/node/realm.node' = $inputs.realmBindingSha256
-}
-foreach ($item in $thirdParty.GetEnumerator()) {
-    if ((Get-CandidateHash (Join-Path $temp $item.Key)) -ne $item.Value) { throw "Unexpected $($item.Key)" }
-}
-$installerTools = @(
-    'uninstall.exe', '$PLUGINSDIR/nsDialogs.dll', '$PLUGINSDIR/nsis_tauri_utils.dll',
-    '$PLUGINSDIR/NSISdl.dll', '$PLUGINSDIR/StartMenu.dll', '$PLUGINSDIR/System.dll'
-)
-$allowed = @('score-explorer.exe','inspect-library.exe') + @($thirdParty.Keys) + $installerTools
-foreach ($file in Get-ChildItem -LiteralPath $temp -File -Recurse -Force) {
-    $relative = [IO.Path]::GetRelativePath($temp, $file.FullName).Replace('\','/')
-    if ($file.Extension -in '.exe','.dll','.node','.sys','.msi' -and $relative -notin $allowed) {
-        throw "Review additional installer code before signing: $relative"
+    # Check the policy the user will actually see in Setup and the adjacent copy.
+    $runtime = Join-Path $temp 'Score Explorer.runtime'
+    $policy = Get-Content "$root/PRIVACY.md" -Raw -Encoding utf8
+    $notice = Get-Content "$runtime/INSTALL.txt" -Raw -Encoding utf8
+    if ((Get-CandidateHash "$runtime/PRIVACY.md") -ne (Get-CandidateHash "$root/PRIVACY.md") -or
+        -not $notice.Replace("`r`n","`n").Contains($policy.Replace("`r`n","`n"))) {
+        throw 'Missing or mismatched installer privacy notice.'
+    }
+
+    # Tauri patches the installed copy before bundling. Never interchange it
+    # with the portable binary or change the marker after signing.
+    $installed = Join-Path $temp 'score-explorer.exe'
+    $raw = [IO.File]::ReadAllBytes($portable)
+    $unknown = '__TAURI_BUNDLE_TYPE_VAR_UNK'
+    $offset = [Text.Encoding]::Latin1.GetString($raw).IndexOf($unknown, [StringComparison]::Ordinal)
+    if ($offset -lt 0) { throw 'Missing portable Tauri marker.' }
+    [Text.Encoding]::ASCII.GetBytes('__TAURI_BUNDLE_TYPE_VAR_NSS').CopyTo($raw, $offset)
+    if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($raw)) -ne (Get-CandidateHash $installed)) {
+        throw 'Installed EXE differs from the expected NSIS-marked app.'
+    }
+    if ((Get-CandidateHash "$temp/inspect-library.exe") -ne (Get-CandidateHash "$build/inspect-library.exe")) {
+        throw 'Unexpected diagnostic tool in installer.'
+    }
+    $thirdParty = @{
+        'Score Explorer.runtime/node.exe' = $inputs.nodeSha256
+        'Score Explorer.runtime/node_modules/realm/prebuilds/node/realm.node' = $inputs.realmBindingSha256
+    }
+    foreach ($item in $thirdParty.GetEnumerator()) {
+        if ((Get-CandidateHash (Join-Path $temp $item.Key)) -ne $item.Value) { throw "Unexpected $($item.Key)" }
+    }
+    $installerTools = @(
+        'uninstall.exe', '$PLUGINSDIR/nsDialogs.dll', '$PLUGINSDIR/nsis_tauri_utils.dll',
+        '$PLUGINSDIR/NSISdl.dll', '$PLUGINSDIR/StartMenu.dll', '$PLUGINSDIR/System.dll'
+    )
+    $allowed = @('score-explorer.exe','inspect-library.exe') + @($thirdParty.Keys) + $installerTools
+    foreach ($file in Get-ChildItem -LiteralPath $temp -File -Recurse -Force) {
+        $relative = [IO.Path]::GetRelativePath($temp, $file.FullName).Replace('\','/')
+        if ($file.Extension -in '.exe','.dll','.node','.sys','.msi' -and $relative -notin $allowed) {
+            throw "Review additional installer code before signing: $relative"
+        }
+    }
+
+    # Exact scope only. The NSIS uninstaller is generated by the installer toolchain.
+    $files = [ordered]@{
+        'portable/Score Explorer.exe' = $portable
+        'installed/score-explorer.exe' = $installed
+        'installed/inspect-library.exe' = "$temp/inspect-library.exe"
+        'setup/Score Explorer-setup.exe' = $setup
+    }
+    $artifacts = foreach ($entry in $files.GetEnumerator()) {
+        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($entry.Value)
+        if ($info.ProductName -cne 'Score Explorer' -or $info.ProductVersion -ne $version -or $info.FileVersion -ne $version) {
+            throw "Wrong product or version in $($entry.Key)"
+        }
+        $status = (Get-AuthenticodeSignature -LiteralPath $entry.Value).Status.ToString()
+        if ($status -ne 'NotSigned') { throw "Expected unsigned input, got $status for $($entry.Key)" }
+        [ordered]@{ path=$entry.Key; sha256=(Get-CandidateHash $entry.Value); authenticode=$status }
+    }
+
+    $report = [ordered]@{
+        purpose='Unsigned validation only. The final installer must be built with signed payloads.'
+        revision=$revision
+        product=$config.productName
+        version=$version
+        platform='windows-x64'
+        privacySha256=(Get-CandidateHash "$root/PRIVACY.md")
+        inputs=$inputs
+        thirdPartyDoNotSign=$thirdParty
+        installerToolsDoNotSign=$installerTools
+        artifacts=$artifacts
+    }
+    foreach ($entry in $files.GetEnumerator()) {
+        $target = Join-Path $Destination $entry.Key
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+        Copy-Item -LiteralPath $entry.Value -Destination $target
+    }
+    $report | ConvertTo-Json -Depth 5 | Tee-Object -FilePath "$Destination/evidence.json"
+} finally {
+    # Limit cleanup to the dedicated temporary directory created by this run.
+    $owned = Get-Item -LiteralPath $temp -Force
+    if ($owned.Parent.FullName -eq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -and
+        $owned.Name.StartsWith('score-explorer-nsis-') -and -not $owned.LinkType) {
+        Remove-Item -LiteralPath $owned.FullName -Force -Recurse
     }
 }
-
-# Exact scope only. The NSIS uninstaller is generated by the installer toolchain.
-$files = [ordered]@{
-    'portable/Score Explorer.exe' = $portable
-    'installed/score-explorer.exe' = $installed
-    'installed/inspect-library.exe' = "$temp/inspect-library.exe"
-    'setup/Score Explorer-setup.exe' = $setup
-}
-$artifacts = foreach ($entry in $files.GetEnumerator()) {
-    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($entry.Value)
-    if ($info.ProductName -cne 'Score Explorer' -or $info.ProductVersion -ne $version -or $info.FileVersion -ne $version) {
-        throw "Wrong product or version in $($entry.Key)"
-    }
-    $status = (Get-AuthenticodeSignature -LiteralPath $entry.Value).Status.ToString()
-    if ($status -ne 'NotSigned') { throw "Expected unsigned input, got $status for $($entry.Key)" }
-    [ordered]@{ path=$entry.Key; sha256=(Get-CandidateHash $entry.Value); authenticode=$status }
-}
-
-$report = [ordered]@{
-    purpose='Unsigned validation only. The final installer must be built with signed payloads.'
-    revision=$revision
-    product=$config.productName
-    version=$version
-    platform='windows-x64'
-    inputs=$inputs
-    thirdPartyDoNotSign=$thirdParty
-    installerToolsDoNotSign=$installerTools
-    artifacts=$artifacts
-}
-foreach ($entry in $files.GetEnumerator()) {
-    $target = Join-Path $Destination $entry.Key
-    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
-    Copy-Item -LiteralPath $entry.Value -Destination $target
-}
-$report | ConvertTo-Json -Depth 5 | Tee-Object -FilePath "$Destination/evidence.json"
