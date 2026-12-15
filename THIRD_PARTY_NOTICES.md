@@ -10,6 +10,8 @@ The osu! Web Dark and Discord Dark themes use original control styling with colo
 
 The additional Bento, Serika Dark, Nord, Catppuccin, and Paper color references are adapted from [Monkeytype's theme constants](https://github.com/monkeytypegame/monkeytype/blob/master/frontend/src/ts/constants/themes.ts). Monkeytype is distributed under GPL-3.0. Score Explorer's surface styling is adapted for this application's controls and readability; no Monkeytype application components are included.
 
-The bundled Windows lazer reader runtime includes Node.js and Realm dependencies. Preserve their included license files when redistributing the runtime. Node.js is distributed under its included license, and Realm JavaScript/Core under Apache-2.0, with additional third-party notices in their packages.
+The bundled lazer reader runtime includes Node.js and Realm dependencies. Preserve their included license files when redistributing the runtime. Node.js is distributed under its included license, and Realm JavaScript/Core under Apache-2.0, with additional third-party notices in their packages.
 
 osu! artwork and map metadata belong to their respective creators. They are read from the user's local installation and are not included in this source repository. The project is not affiliated with osu! or Monkeytype.
+
+The Slint desktop edition uses [Slint 1.19.1](https://github.com/slint-ui/slint/tree/v1.19.1) under GPL-3.0, [arboard](https://github.com/1Password/arboard) for clipboard access, rusty-leveldb for reading a temporary copy of supported settings (MIT, see `licenses/rusty-leveldb-MIT.txt`), image for cover thumbnails and Rodio for local audio playback.

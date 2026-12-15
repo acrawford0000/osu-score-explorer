@@ -21,3 +21,4 @@ preview*.jpg
 docs/lazer-storage-and-deduplication.md
 docs/all-mode-calculations.md
 docs/incremental-imports.md
+slint/target/

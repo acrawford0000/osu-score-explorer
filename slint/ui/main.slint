@@ -1,0 +1,167 @@
+import { Symbol } from "icons.slint";
+// Slint owns the window, text layout, image scaling, keyboard focus and pointer input.
+// Rust projects only the visible portion of the score library into this model.
+export enum NodeKind { panel, label, cover, segment, symbol }
+export struct Node {
+    kind: NodeKind,
+    left: int, top: int, w: int, h: int,
+    crop-x: int, crop-y: int, crop-w: int, crop-h: int,
+    fill: color, edge: color, radius: int,
+    caption: string, size: int, weight: int, align: int, artwork: image,
+}
+
+component Visual inherits Rectangle {
+    in property <Node> data;
+    x: data.crop-x * 1px;
+    y: data.crop-y * 1px;
+    width: data.crop-w * 1px;
+    height: data.crop-h * 1px;
+    clip: true;
+    private property <length> local-x: (data.left - data.crop-x) * 1px;
+    private property <length> local-y: (data.top - data.crop-y) * 1px;
+    if data.kind == NodeKind.panel: Rectangle {
+        x: root.local-x; y: root.local-y;
+        width: root.data.w * 1px; height: root.data.h * 1px;
+        background: root.data.fill;
+        border-color: root.data.edge;
+        border-width: root.data.edge == transparent ? 0px : 1px;
+        border-radius: root.data.radius * 1px;
+    }
+    if data.kind == NodeKind.label: Text {
+        x: root.local-x; y: root.local-y;
+        width: root.data.w * 1px; height: root.data.h * 1px;
+        text: root.data.caption;
+        color: root.data.fill;
+        font-size: root.data.size * 1px;
+        font-weight: root.data.weight;
+        horizontal-alignment: root.data.align == 1 ? center : root.data.align == 2 ? right : left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if data.kind == NodeKind.cover: Rectangle {
+        x: root.local-x; y: root.local-y;
+        width: root.data.w * 1px; height: root.data.h * 1px + 10px;
+        border-radius: 9px; clip: true;
+        Image {
+            x: 0px; y: 0px; width: parent.width; height: root.data.h * 1px;
+            source: root.data.artwork;
+            image-fit: cover;
+        }
+    }
+    if data.kind == NodeKind.symbol: Symbol {
+        x: root.local-x; y: root.local-y;
+        width: root.data.w * 1px; height: root.data.h * 1px;
+        name: root.data.caption; tint: root.data.fill;
+    }
+    if data.kind == NodeKind.segment: Path {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        viewbox-width: root.data.crop-w; viewbox-height: root.data.crop-h;
+        stroke: root.data.fill;
+        stroke-width: root.data.radius * 1px;
+        stroke-line-cap: round;
+        MoveTo { x: root.data.left - root.data.crop-x; y: root.data.top - root.data.crop-y; }
+        LineTo { x: root.data.w - root.data.crop-x; y: root.data.h - root.data.crop-y; }
+    }
+}
+
+export component ExplorerWindow inherits Window {
+    title: "Score Explorer · Slint";
+    min-width: 960px; min-height: 650px;
+    preferred-width: 1440px; preferred-height: 940px;
+    background: root.canvas;
+    in property <color> canvas: #2d394d;
+    in property <color> ink: #fffaf8;
+    in property <color> accent: #ff7a90;
+    in property <[Node]> nodes;
+    in property <bool> hand;
+    in property <bool> mac;
+    in property <bool> typing;
+    in property <int> field-x;
+    in property <int> field-y;
+    in property <int> field-w;
+    in property <int> field-h;
+    callback pointer(int, int, int, bool);
+    callback wheel(int, int, float);
+    callback action(int);
+    callback changed-text(string);
+    callback resized();
+    private property <length> view-w: root.width;
+    private property <length> view-h: root.height;
+    changed view-w => { root.resized(); }
+    changed view-h => { root.resized(); }
+    public function begin-edit(value: string) {
+        editor.text = value;
+        editor.focus();
+        editor.select-all();
+    }
+    public function end-edit() { keys.focus(); }
+    forward-focus: keys;
+    if nodes.length == 0 : VerticalLayout {
+        alignment: center;
+        spacing: 14px;
+        Text {
+            text: "score explorer"; color: root.ink; font-size: 32px;
+            font-weight: 700; horizontal-alignment: center;
+        }
+        Text {
+            text: "Y O U R   P L A Y S ,   R E D I S C O V E R E D";
+            color: root.accent; font-size: 11px; horizontal-alignment: center;
+        }
+    }
+    for node in root.nodes: Visual { data: node; }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.action(27); return accept; }
+            if e.text == Key.F5 { root.action(116); return accept; }
+            if (e.modifiers.control || (root.mac && e.modifiers.meta)) && (e.text == "f" || e.text == "F") {
+                root.action(70); return accept;
+            }
+            if root.typing { return reject; }
+            if e.text == Key.UpArrow { root.action(38); return accept; }
+            if e.text == Key.DownArrow { root.action(40); return accept; }
+            if e.text == Key.Return { root.action(13); return accept; }
+            if e.text == Key.Home { root.action(36); return accept; }
+            if e.text == Key.End { root.action(35); return accept; }
+            if e.text == Key.PageUp { root.action(33); return accept; }
+            if e.text == Key.PageDown { root.action(34); return accept; }
+            return reject;
+        }
+        hit := TouchArea {
+            mouse-cursor: root.hand ? MouseCursor.pointer : MouseCursor.default;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.move {
+                    root.pointer(0, self.mouse-x / 1px, self.mouse-y / 1px, e.modifiers.control);
+                } else if e.button == PointerEventButton.left || e.kind == PointerEventKind.cancel {
+                    root.pointer(e.kind == PointerEventKind.down ? 1 : 2,
+                          self.mouse-x / 1px, self.mouse-y / 1px, e.modifiers.control || (root.mac && e.modifiers.meta));
+                }
+            }
+            scroll-event(e) => {
+                root.wheel(self.mouse-x / 1px, self.mouse-y / 1px, e.delta-y / 1px);
+                return accept;
+            }
+        }
+        Rectangle {
+            visible: root.typing;
+            x: (root.field-x + 9) * 1px; y: root.field-y * 1px;
+            width: max(1px, (root.field-w - 18) * 1px); height: root.field-h * 1px;
+            clip: true;
+            editor := TextInput {
+                x: 0px; y: 0px;
+                width: max(self.preferred-width + 3px, parent.width);
+                height: parent.height;
+                font-size: 12px;
+                color: root.ink; selection-background-color: root.accent;
+                selection-foreground-color: root.canvas;
+                vertical-alignment: center;
+                edited => { root.changed-text(self.text); }
+                accepted => { root.action(13); }
+                cursor-position-changed(pos) => {
+                    if pos.x + self.x < 0px { self.x = -pos.x; }
+                    else if pos.x + self.x >= parent.width { self.x = parent.width - pos.x - 2px; }
+                    self.x = min(0px, max(parent.width - self.width, self.x));
+                }
+            }
+        }
+    }
+}
