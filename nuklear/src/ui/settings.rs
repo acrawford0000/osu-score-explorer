@@ -381,7 +381,9 @@ impl App {
             3,
             2,
             if api.state.connected { GREEN } else { MUTED },
-            if api.state.connected {
+            if api.state.connected && !api.state.saved {
+                "Connected this session only"
+            } else if api.state.connected {
                 "Connected"
             } else if api.busy() {
                 "Working…"
@@ -423,7 +425,10 @@ impl App {
             r(x + 210, y + 251, 165, 36),
             if !api.secret.is_empty() {
                 "●●●●   Replace"
-            } else if api.state.saved {
+            } else if api.state.saved
+                && !api.state.client_id.is_empty()
+                && api.client.trim() == api.state.client_id
+            {
                 "Saved   ·   Replace"
             } else {
                 "Paste secret"
@@ -437,7 +442,7 @@ impl App {
         }
         if u.button(
             r(x + 386, y + 251, 129, 36),
-            if api.state.saved {
+            if api.state.connected {
                 "Reconnect API"
             } else {
                 "Connect API"
@@ -453,12 +458,25 @@ impl App {
             if u.link(r(x, y + 302, 178, 34), "Forget saved connection") {
                 api.change(Action::Forget);
             }
-        } else if cfg!(windows)
+            if api.state.client_id.is_empty()
+                && u.link(r(x + 192, y + 302, 180, 34), "Retry saved connection")
+            {
+                api.change(Action::Restore);
+            }
+        } else if !api.state.connected
+            && tools::installed_path().is_some_and(|path| path.is_file())
             && u.button(r(x, y + 302, 210, 34), "Use saved Tauri connection", false)
         {
             api.change(Action::Import);
         }
-        u.note(r(x,y+346,w,24),if cfg!(windows){"Saved using Windows account encryption. Connecting enables automatic reconnection. Disconnect to stay offline."}else{"Connection details last for this session only. Disconnect or quit to clear them."});
+        let note = if api.state.connected && !api.state.saved {
+            "Unlock secure storage and reconnect with your secret to save this connection."
+        } else if api.state.saved && !api.state.connected {
+            "Offline. Connect to enable automatic reconnection. Forget removes the saved details from this app."
+        } else {
+            "Saved connections use your OS account and reconnect on startup. Disconnect to stay offline."
+        };
+        u.note(r(x, y + 346, w, 24), note);
     }
 }
 

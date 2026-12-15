@@ -5,10 +5,10 @@ Use Rust 1.95 or newer, a C compiler and the platform packages below. SDL2 suppl
 ## Debian and Ubuntu
 
 ```sh
-sudo apt install build-essential pkg-config libsdl2-dev libpango1.0-dev libcairo2-dev libasound2-dev libwayland-dev fonts-dejavu-core fonts-noto-cjk
+sudo apt install build-essential pkg-config libsdl2-dev libpango1.0-dev libcairo2-dev libasound2-dev libwayland-dev libdbus-1-dev fonts-dejavu-core fonts-noto-cjk
 ```
 
-The file picker needs a desktop portal and a suitable backend for your desktop environment. Font coverage depends on installed fonts.
+The file picker needs a desktop portal and a suitable backend for your desktop environment. Font coverage depends on installed fonts. To save an optional osu! API connection, unlock a Secret Service provider such as GNOME Keyring.
 
 ## macOS
 

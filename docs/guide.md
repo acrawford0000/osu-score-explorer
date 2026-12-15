@@ -2,7 +2,23 @@
 
 [Back to osu! Score Explorer](../README.md)
 
-## Updating Score Explorer
+## Install or update Score Explorer
+
+Choose your system's download from the [latest stable release](https://github.com/acrawford0000/osu-score-explorer/releases/latest). The release includes SHA-256 checksums.
+
+| System | Download | Start Score Explorer |
+| --- | --- | --- |
+| Windows x64 | `windows-x64-setup.exe` or `windows-x64-portable.zip` | Run Setup or extract the ZIP and open `Score Explorer.exe`. Portable copies need WebView2. |
+| Ubuntu 24.04 x64 | `linux-x64-portable.tar.gz` | Extract the archive. From its folder, run `./score-explorer` in a terminal. |
+| macOS 15 on Apple Silicon | `macos-arm64-portable.tar.gz` | Extract the archive. From its folder, run `./score-explorer` in Terminal. The executable is not notarized and macOS may block it. |
+
+On Ubuntu, if a desktop library is missing, run `sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2 libxdo3 xdg-utils libdbus-1-3`.
+
+Keep the entire portable folder together, including `Score Explorer.runtime` for lazer imports. In **Library & settings**, choose a folder containing `scores.db` for stable or `client.realm` for lazer. Save the folders and rescan. Your library and preferences stay in your user profile.
+
+Portable editions default to manual update checks. You can turn on notifications. To update, download the new archive for your platform and extract it into a fresh folder.
+
+### Installed Windows edition
 
 If you have **0.10.0 or earlier**, run the [latest Windows setup](https://github.com/acrawford0000/osu-score-explorer/releases/latest) once. Setup reuses the existing Windows user installation. Your saved library and settings live in your Windows profile.
 
@@ -15,8 +31,6 @@ Open **Library & settings → App updates** to choose a mode. Automatic is selec
 The app reads a small file from the latest stable GitHub Release. GitHub sees normal connection details such as your IP address. Update requests contain no scores, player names, paths or osu! credentials. The app verifies the installer and signed version before offering installation and checks them again before running it.
 
 Choose **Restart and update**, **Update when I close**, or **Later**. Check **Remember my choice** before choosing **Update when I close** to keep this behavior. Change **Always update when I close** in settings, or use **Skip this close** once. If the app is busy, finish or pause the work and try again. You can close without installing and come back to the verified update.
-
-Portable copies default to manual checks. You can turn on notifications. Download the portable ZIP and extract it to a new folder to keep using the portable edition.
 
 ## Explore your scores
 
@@ -56,11 +70,13 @@ Export available local **stable and lazer replays** as `.osr` files from score c
 
 After export, **Show in folder** reveals the saved replay. Turn on automatic reveal under **Library & settings → Replay actions**. **Open in osu!** uses the system’s `.osr` association by default. Choose stable and lazer launchers in that same section to change the default or use **Open with** for one replay. Opening from score details saves a replay first. A failed launch leaves the saved file available.
 
-Playback depends on the selected client supporting the replay format and having the exact beatmap revision. A successful handoff means Explorer sent the file to the launcher. Windows is the packaged desktop release. For macOS and Linux source builds, choose a native lazer launcher or bundle, or a Wine launcher that accepts an absolute replay path for stable.
+Playback depends on the selected client supporting the replay format and having the exact beatmap revision. A successful handoff means Explorer sent the file to the launcher. On macOS and Linux, choose a native lazer launcher or bundle, or a Wine launcher that accepts an absolute replay path for stable.
 
 Missing a local replay? Connect **Online replays** in Settings to check osu! for available recordings, including when browsing a friend's imported score history. Cards show an **Online replay** button when one is available. Downloads use your replay export folder and can be exported again locally afterward. Some scores have no online recording or submitted score ID.
 
-Online checks require your osu! API application's client ID and secret; your friend does not need to sign in. Connect once under **Library & settings → osu! API connection**, which includes setup instructions and a link to create an application. Sign in on osu!, open [OAuth applications](https://osu.ppy.sh/home/account/edit#new-oauth-application) and choose **New OAuth Application**. Enter **osu! Score Explorer** as the application name, leave **Application Callback URLs** blank and click **Register application**. Paste the **Client ID** into Score Explorer. Click **Show client secret** and copy the full value before leaving the page. Paste it into **Client Secret**, choose **Connect osu! API** and look for **Connected for this session**. Keep these values private. This shared connection supports replay checks and beatmap lookup. Details are encrypted for your Windows account and remembered across app updates.
+Online checks require your osu! API application's client ID and secret; your friend does not need to sign in. Connect once under **Library & settings → osu! API connection**, which includes setup instructions and a link to create an application. Sign in on osu!, open [OAuth applications](https://osu.ppy.sh/home/account/edit#new-oauth-application) and choose **New OAuth Application**. Enter **osu! Score Explorer** as the application name, leave **Application Callback URLs** blank and click **Register application**. Paste the **Client ID** into Score Explorer. Click **Show client secret** and copy the full value before leaving the page. Paste it into **Client Secret**, choose **Connect osu! API** and look for **Connected for this session**. Keep these values private. This shared connection supports replay checks and beatmap lookup.
+
+Score Explorer uses Windows DPAPI, macOS Keychain or your Linux desktop’s Secret Service to remember the connection across launches. Unlock your keyring if prompted. If secure storage is unavailable on Linux or macOS, the connection lasts only for the current session.
 
 ## Hear an old favorite again
 

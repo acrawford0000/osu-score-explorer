@@ -16,7 +16,11 @@ Extract the entire archive. Open **Score Explorer Nuklear.exe** on Windows x64 o
 
 On first launch on Windows, the preview tries to import supported settings, filters and retry lists from the installed Tauri profile. Nuklear saves preferences and its own library under `%LOCALAPPDATA%\dev.score-explorer.nuklear` or the corresponding local data directory on other systems. Changes stay separate from the installed app.
 
-Browsing works offline. Online replay lookup and missing map identification use an optional osu! API connection. Credentials can be saved with Windows account protection. On Linux and macOS the connection lasts for the session. Download [Nuklear previews](https://github.com/acrawford0000/osu-score-explorer/releases?q=nuklear) manually and extract each to a new folder.
+Browsing works offline. Online replay lookup and missing map identification use an optional connection under **Library & settings → osu! API**. Copying a library leaves its connection behind. To reuse a Tauri connection saved under the same OS account, choose **Use saved Tauri connection**, then **Connect API** when ready. Changes in Nuklear leave Tauri’s connection alone.
+
+Nuklear saves its own connection in `online.sqlite` with Windows DPAPI, or uses a separate entry in macOS Keychain or your Linux desktop’s Secret Service. Saved connections reconnect on startup. **Disconnect** keeps the details and stops automatic reconnection. **Forget saved connection** removes them. If secure storage is unavailable for a new connection on macOS or Linux, it lasts for that session. Unlock the store and connect again to save it.
+
+Download [Nuklear previews](https://github.com/acrawford0000/osu-score-explorer/releases?q=nuklear) manually and extract each to a new folder.
 
 ## Build and verify
 

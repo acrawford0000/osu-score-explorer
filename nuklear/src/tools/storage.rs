@@ -117,7 +117,10 @@ pub(super) fn create(path: &Path, from: Option<&Path>) -> Result<(), String> {
             copy.execute_batch(
                 "PRAGMA journal_mode=DELETE;
                  PRAGMA secure_delete=ON;
-                 DELETE FROM metadata WHERE key IN ('pending_import_v1','osu_api_connection_dpapi_v1','native_auto_recovery_v1','download_songs');",
+                 DELETE FROM metadata WHERE key IN (
+                     'pending_import_v1','osu_api_connection_dpapi_v1','osu_api_connection_keyring_v1',
+                     'native_auto_recovery_v1','download_songs'
+                 );",
             )?;
         }
         Ok(())
@@ -197,6 +200,7 @@ mod tests {
                 "PRAGMA wal_autocheckpoint=0;
              INSERT INTO metadata VALUES('native_test','committed');
              INSERT INTO metadata VALUES('osu_api_connection_dpapi_v1','private');
+             INSERT INTO metadata VALUES('osu_api_connection_keyring_v1','auto');
              INSERT INTO metadata VALUES('pending_import_v1','pending');
              INSERT INTO metadata VALUES('download_songs','old');
              INSERT INTO download_batch(id,target,legacy) VALUES(1,'old',0);
@@ -214,6 +218,14 @@ mod tests {
         );
         assert_eq!(sources::value(&reader, "pending_import_v1"), None);
         assert_eq!(sources::value(&reader, "osu_api_connection_dpapi_v1"), None);
+        assert_eq!(
+            sources::value(&reader, "osu_api_connection_keyring_v1"),
+            None
+        );
+        assert_eq!(
+            sources::value(&writer, "osu_api_connection_keyring_v1").as_deref(),
+            Some("auto")
+        );
         assert_eq!(
             sources::value(&writer, "osu_api_connection_dpapi_v1").as_deref(),
             Some("private")

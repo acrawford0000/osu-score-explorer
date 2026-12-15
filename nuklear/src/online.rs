@@ -85,21 +85,14 @@ impl Online {
                     &crate::tools::installed_path().ok_or("Installed library not found.")?,
                     &cache,
                 ),
-                Action::Connect => {
-                    let credentials = Credentials {
-                        client_id: id.clone(),
+                Action::Connect => api_settings::connect(
+                    &cache,
+                    service,
+                    Credentials {
+                        client_id: id,
                         client_secret: secret,
-                    };
-                    if cfg!(windows) {
-                        api_settings::connect(&cache, service, credentials)
-                    } else {
-                        service.connect(credentials).map(|_| State {
-                            connected: true,
-                            client_id: id,
-                            ..State::default()
-                        })
-                    }
-                }
+                    },
+                ),
                 Action::Disconnect => api_settings::disconnect(&cache, service),
                 Action::Forget => api_settings::forget(&cache, service),
             }?;

@@ -37,6 +37,59 @@ fn sample() -> tempfile::TempDir {
 }
 
 #[test]
+fn reopening_checks_only_the_private_api_cache_and_allows_retry() {
+    fn settle(app: &mut App) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while app.working() {
+            app.poll();
+            assert!(Instant::now() < deadline, "startup worker did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        assert!(app.error.is_empty());
+    }
+
+    let dir = sample();
+    let library = dir.path().join("library.sqlite");
+    let prefs = dir.path().join("preferences.json");
+    let cache = dir.path().join("online.sqlite");
+    let original = std::fs::read(&library).unwrap();
+    let open = || App::new(library.clone(), Some(prefs.clone()), false);
+    let mut first = open();
+    settle(&mut first);
+    first.save();
+    assert!(!first.online.state.saved && !cache.exists());
+    drop(first);
+
+    // Malformed records fail before any network or system keyring access.
+    library::db_for_inspection(&cache)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO metadata VALUES('osu_api_connection_dpapi_v1','invalid fixture');
+             INSERT INTO metadata VALUES('osu_api_connection_keyring_v1','invalid fixture');",
+        )
+        .unwrap();
+    let mut reopened = open();
+    settle(&mut reopened);
+    assert!(reopened.online.state.saved && !reopened.online.state.connected);
+    assert!(!reopened.online.message.is_empty());
+    assert!(!reopened.online.message.contains("invalid fixture"));
+
+    // Simulate the cache being cleared in a second window, then retry.
+    Connection::open(&cache)
+        .unwrap()
+        .execute(
+            "DELETE FROM metadata WHERE key LIKE 'osu_api_connection_%'",
+            [],
+        )
+        .unwrap();
+    reopened.online.change(online::Action::Restore);
+    settle(&mut reopened);
+    assert!(!reopened.online.state.saved && !reopened.online.state.connected);
+    assert!(reopened.online.message.is_empty());
+    assert_eq!(std::fs::read(&library).unwrap(), original);
+}
+
+#[test]
 fn native_filters_and_chart_preserve_the_desktop_history() {
     let dir = sample();
     let path = dir.path().join("library.sqlite");

@@ -4,9 +4,15 @@ Score Explorer reads your selected osu! data on this computer. Browsing, calcula
 
 ## What stays on this computer
 
-The library stores imported scores, player names and IDs, file locations, beatmap information, calculated results and saved work. Preferences also use the local webview profile. Installed and portable copies can share this data under the same Windows account. The library is not encrypted by Score Explorer. Windows protects saved osu! API credentials for your user account using DPAPI.
+The library stores imported scores, player names and IDs, file locations, beatmap information, calculated results and saved work. Preferences also use the local webview profile. Installed and portable copies can share this data under the same user account. Score Explorer does not encrypt the library.
 
-Use the API connection settings to forget saved credentials. Revoke the application on osu! if needed. Removing the program can leave application data behind for future installs. To remove the local library, close all copies and back up any data you want to keep before deleting the Score Explorer application data folder under %LOCALAPPDATA% (dev.score-explorer.desktop). Separately saved files such as exported replays, spreadsheets and downloaded beatmaps remain where you saved them. Only share databases and exports with permission.
+Score Explorer validates your osu! API application details with osu! before saving them. Windows protects the saved details in the library with your account’s DPAPI keys. On macOS, details go into Keychain. On Linux, they go into your desktop’s Secret Service. On these two systems the library records only whether to reconnect automatically. If secure storage is unavailable for a new connection on macOS or Linux, the app keeps the details in memory for this session only. Access tokens stay in memory on all platforms.
+
+**Disconnect** stops automatic reconnection and keeps saved details. Choose **Forget saved connection** in the API settings before removing the library. If deletion fails, unlock secure storage and try again. Removing the app or database can leave a separate Keychain or Secret Service entry behind. Revoke the application on osu! if needed.
+
+The Nuklear preview has its own API profile in `dev.score-explorer.nuklear/online.sqlite`. Copying the score library excludes API details and the reconnect preference. **Use saved Tauri connection** copies the API details under your OS account and leaves the preview offline until you choose to connect. Forgetting the copy leaves the original connection intact.
+
+To remove local data, close all copies and back up any data you want to keep before deleting the relevant application data folder. Nuklear uses `dev.score-explorer.nuklear`. Tauri uses `dev.score-explorer.desktop`. These folders are under `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS and `$XDG_DATA_HOME` (usually `~/.local/share`) on Linux. Separately saved files such as exported replays, spreadsheets and downloaded beatmaps remain where you saved them. Only share databases and exports with permission.
 
 ## When the app goes online
 

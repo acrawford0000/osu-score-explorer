@@ -11,14 +11,18 @@ pub struct GameSource {
 }
 pub fn key(kind: &str, root: &Path) -> String {
     let full = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    #[cfg(windows)]
     let name = full
         .to_string_lossy()
         .replace("\\\\?\\", "")
         .replace('\\', "/")
         .trim_end_matches('/')
-        .to_string();
-    #[cfg(windows)]
-    let name = name.to_lowercase();
+        .to_lowercase();
+    // A backslash is an ordinary filename character on Unix.
+    #[cfg(not(windows))]
+    let name = full.as_os_str().as_encoded_bytes();
+    #[cfg(not(windows))]
+    let name = name.strip_suffix(b"/").unwrap_or(name);
     format!("{kind}-{:x}", md5::compute(name))
 }
 pub fn value(c: &Connection, key: &str) -> Option<String> {
@@ -168,6 +172,19 @@ pub fn scope(c: &Connection, kind: &str, root: &Path) -> Result<String, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(unix)]
+    fn unix_paths_do_not_use_windows_separator_rules() {
+        assert_ne!(
+            key("stable", Path::new(r"/one\two")),
+            key("stable", Path::new("/one/two"))
+        );
+        assert_eq!(
+            key("stable", Path::new("/one/two/")),
+            key("stable", Path::new("/one/two"))
+        );
+    }
+
     #[test]
     fn migrates_old_folders_and_saves_multiple_distinct_installs() {
         let c = Connection::open_in_memory().unwrap();

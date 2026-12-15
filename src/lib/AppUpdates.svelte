@@ -269,8 +269,8 @@
               ? 'Verified updates install on close without reopening the app.'
               : 'You choose when to install.'}
           {:else}
-            To update, extract the new portable ZIP into a fresh folder. Your library stays on this
-            device.
+            To update, extract the new portable archive into a fresh folder. Your library stays on
+            this device.
           {/if}
         </p>
       {/if}
@@ -344,7 +344,7 @@
             >Download update</button
           >
         {:else}
-          <button class="button small" onclick={openReleases}>Get portable ZIP ↗</button>
+          <button class="button small" onclick={openReleases}>Get portable archive ↗</button>
         {/if}
         {#if !scheduled && !dismissed && !downloading}<button
             class="text-button"

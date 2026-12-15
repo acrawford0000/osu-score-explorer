@@ -46,7 +46,7 @@ case "$(uname -s)-$(uname -m)" in
             desktop="$desktop Use X11 or Wayland with OpenGL."
         fi
         install="On Ubuntu 24.04, install missing libraries with
-  sudo apt install $deps"
+  sudo apt install $deps libdbus-1-3"
         ;;
     Darwin-arm64)
         target=darwin-arm64
@@ -160,6 +160,11 @@ choose "$create" when available.
 Under "$sources", add a stable folder with scores.db
 or a lazer folder with client.realm. Choose "$save", then "Rescan all".
 If the game is updating its files, close it before trying the scan again.
+
+An optional osu! API connection uses macOS Keychain or the Linux desktop's
+Secret Service. Unlock it to save a connection across launches. Copying
+a library leaves its API connection behind. Use the separate option in
+API settings to copy saved Tauri details, then connect when ready.
 
 Your library and settings stay in your user profile. Keep databases and
 screenshots private. The Windows updater and WebView sections of PRIVACY.md
