@@ -1,5 +1,6 @@
 use crate::catalog::Catalog;
-use rodio::{Decoder, DeviceSinkBuilder, Player};
+use rodio::{Decoder, DeviceSinkBuilder, Player, Source};
+use std::time::Duration;
 use std::{
     collections::HashMap,
     io::Cursor,
@@ -107,10 +108,48 @@ impl Artwork {
     }
 }
 
+/// Fetch only the opened play and its aliases, keeping online IDs out of the browser model.
+pub fn score_url(path: &Path, id: &str, mode: u8) -> Option<String> {
+    let db =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .ok()?;
+    db.busy_timeout(Duration::ZERO).ok()?;
+    let mut query = db
+        .prepare(
+            "SELECT json_extract(data,'$.soloOnlineId'), json_extract(data,'$.legacyOnlineId')
+         FROM scores WHERE id=?1 OR id IN
+         (SELECT alias_id FROM score_links WHERE canonical_id=?1) ORDER BY id",
+        )
+        .ok()?;
+    let mut rows = query.query([id]).ok()?;
+    let mut fallback = None;
+    while let Some(row) = rows.next().ok()? {
+        if let Ok(solo) = row.get::<_, String>(0)
+            && let Ok(url) = score_explorer::links::score_url(&solo, mode, false)
+        {
+            return Some(url);
+        }
+        if let Ok(legacy) = row.get::<_, String>(1)
+            && fallback.is_none()
+        {
+            fallback = score_explorer::links::score_url(&legacy, mode, true).ok();
+        }
+    }
+    fallback
+}
+
 pub struct Song {
     pub player: Arc<Player>,
     pub title: String,
-    _lifetime: mpsc::Sender<()>,
+    pub duration: Option<Duration>,
+    seek: mpsc::SyncSender<Duration>,
+}
+impl Song {
+    pub fn seek_to(&self, fraction: f64) {
+        if let Some(duration) = self.duration {
+            let _ = self.seek.try_send(duration.mul_f64(fraction.clamp(0., 1.)));
+        }
+    }
 }
 pub enum Done {
     Song(Song),
@@ -143,7 +182,8 @@ impl Media {
             let source = Decoder::try_from(std::fs::File::open(file).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
             let (tx, rx) = mpsc::sync_channel(1);
-            let (life, wait) = mpsc::channel();
+            let duration = source.total_duration().filter(|d| !d.is_zero());
+            let (seek, wait) = mpsc::sync_channel(1);
             thread::spawn(move || {
                 let mut sink = match DeviceSinkBuilder::open_default_sink() {
                     Ok(s) => s,
@@ -156,15 +196,19 @@ impl Media {
                 let p = Arc::new(Player::connect_new(sink.mixer()));
                 p.set_volume(volume);
                 p.append(source);
-                if tx.send(Ok(p)).is_ok() {
-                    let _ = wait.recv();
+                if tx.send(Ok(p.clone())).is_ok() {
+                    // Seeking can wait for the audio device. Keep that off the UI thread.
+                    while let Ok(position) = wait.recv() {
+                        let _ = p.try_seek(position);
+                    }
                 }
             });
             let player = rx.recv().map_err(|_| "Audio output stopped")??;
             Ok(Done::Song(Song {
                 player,
                 title,
-                _lifetime: life,
+                duration,
+                seek,
             }))
         });
     }
@@ -232,4 +276,32 @@ pub fn reveal(actions: &ReplayActions, file: &Path) -> Result<(), String> {
         open::that(folder).map_err(|err| err.to_string())
     });
     result.map_err(|error| format!("Could not open the replay folder: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn links_prefer_valid_unified_ids_and_never_open_untrusted_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scores.sqlite");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            r#"CREATE TABLE scores(id TEXT PRIMARY KEY, data TEXT);
+            CREATE TABLE score_links(alias_id TEXT,canonical_id TEXT);
+            INSERT INTO scores VALUES ('a','{"legacyOnlineId":"12"}'),
+              ('b','{"soloOnlineId":"14"}'),('c','{"soloOnlineId":"../1"}');"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::score_url(&path, "a", 3).as_deref(),
+            Some("https://osu.ppy.sh/scores/mania/12")
+        );
+        db.execute_batch("INSERT INTO score_links VALUES ('b','a');")
+            .unwrap();
+        assert_eq!(
+            super::score_url(&path, "a", 3).as_deref(),
+            Some("https://osu.ppy.sh/scores/14")
+        );
+        assert_eq!(super::score_url(&path, "c", 0), None);
+    }
 }

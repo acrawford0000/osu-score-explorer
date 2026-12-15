@@ -54,8 +54,11 @@ component Visual inherits Rectangle {
         name: root.data.caption; tint: root.data.fill;
     }
     if data.kind == NodeKind.segment: Path {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
-        viewbox-width: root.data.crop-w; viewbox-height: root.data.crop-h;
+        // Path reserves half the stroke on each edge before fitting its viewbox.
+        // Compensate so even a nearly horizontal line reaches both dots.
+        viewbox-x: root.data.radius / 2; viewbox-y: root.data.radius / 2;
+        viewbox-width: root.data.crop-w - root.data.radius;
+        viewbox-height: root.data.crop-h - root.data.radius;
         stroke: root.data.fill;
         stroke-width: root.data.radius * 1px;
         stroke-line-cap: round;

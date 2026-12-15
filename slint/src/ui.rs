@@ -373,6 +373,19 @@ impl App {
                 &format!("{}:{:02}", seconds / 60, seconds % 60),
             );
             if let Some(s) = play {
+                if let Some(total) = s.duration {
+                    let track = r(30, b.y + 80, w - 61, 3);
+                    u.rect(track, 1, EDGE, NONE);
+                    let progress =
+                        (s.player.get_pos().as_secs_f64() / total.as_secs_f64()).clamp(0., 1.);
+                    let played = (progress * f64::from(track.w)).round() as i32;
+                    u.rect(r(track.x, track.y, played, 3), 1, PINK, NONE);
+                    u.rect(r(track.x + played - 3, track.y - 2, 7, 7), 4, PINK, NONE);
+                    let hit = track.inset(-5);
+                    if u.click(hit) {
+                        s.seek_to(f64::from(u.i.x - track.x) / f64::from(track.w));
+                    }
+                }
                 if u.click(key) {
                     if paused {
                         s.player.play()

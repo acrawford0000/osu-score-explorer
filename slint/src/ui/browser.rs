@@ -71,12 +71,8 @@ impl App {
             y += 216;
         }
         let p = self.prefs.filter.preset;
+        y += self.active_filters(u, x, y, w);
         if p != Preset::All {
-            if u.button(r(x, y, 138, 33), &format!("{}     ×", p.name()), false) {
-                self.prefs.filter.preset = Preset::All;
-                self.dirty = true;
-            }
-            y += 51;
             let info=match p{
                 Preset::AlmostSs=>format!("SS chokes have 1–{} non-perfect judgments and are not SS plays. Change Max non-300s to include more. In standard, each 100, 50, or miss counts as one.",if self.prefs.filter.extra.imperfect.is_empty(){"1"}else{&self.prefs.filter.extra.imperfect}),
                 Preset::OneMiss=>"One miss stopped these plays from reaching a full combo. Check PP if FC to see the potential gain.".into(),
@@ -122,6 +118,93 @@ impl App {
         );
         y += if p == Preset::All { 40 } else { 60 };
         self.scores(u, d, x, y, w);
+    }
+    fn active_filters(&mut self, u: &mut Ui, x: i32, y: i32, w: i32) -> i32 {
+        let f = &mut self.prefs.filter;
+        let mut left = x;
+        let mut top = y;
+        let mut count = 0;
+        let mut chip = |text: &str| {
+            let width = (text.chars().take(25).count() as i32 * 7 + 44).min(212);
+            if left + width > x + w - 92 {
+                top += 39;
+                left = x;
+            }
+            let hit = u.button(r(left, top, width, 33), &format!("{text}   ×"), false);
+            left += width + 8;
+            count += 1;
+            hit
+        };
+        if f.preset != Preset::All && chip(f.preset.name()) {
+            f.preset = Preset::All;
+            self.dirty = true;
+        }
+        // One control per bound so removing a minimum preserves the maximum.
+        for (name, value) in [
+            ("Stars ≥", &mut f.stars.min),
+            ("Stars ≤", &mut f.stars.max),
+            ("PP ≥", &mut f.pp.min),
+            ("PP ≤", &mut f.pp.max),
+            ("Accuracy ≥", &mut f.accuracy.min),
+            ("Accuracy ≤", &mut f.accuracy.max),
+            ("Misses ≤", &mut f.extra.misses),
+            ("Non-300s ≤", &mut f.extra.imperfect),
+            (
+                match f.extra.policy {
+                    ModPolicy::Exact => "Exact",
+                    ModPolicy::Contains => "With",
+                    ModPolicy::Exclude => "Without",
+                },
+                &mut f.extra.mods,
+            ),
+            ("Exclude", &mut f.extra.exclude),
+            ("From", &mut f.extra.from),
+            ("To", &mut f.extra.to),
+        ] {
+            if !value.is_empty() && chip(&format!("{name} {value}")) {
+                value.clear();
+                self.dirty = true;
+            }
+        }
+        if f.extra.best && chip("Best per map") {
+            f.extra.best = false;
+            self.dirty = true;
+        }
+        if f.extra.cleared != Cleared::Show
+            && chip(if f.extra.cleared == Cleared::Same {
+                "Hide FC · same mods"
+            } else {
+                "Hide FC · any mods"
+            })
+        {
+            f.extra.cleared = Cleared::Show;
+            self.dirty = true;
+        }
+        if (!f.stable || !f.lazer)
+            && chip(if f.stable {
+                "stable only"
+            } else if f.lazer {
+                "lazer only"
+            } else {
+                "No sources"
+            })
+        {
+            f.stable = true;
+            f.lazer = true;
+            self.dirty = true;
+        }
+        if count > 1 && u.link(r(x + w - 90, y, 88, 33), "Clear all") {
+            *f = Filter {
+                account: f.account,
+                mode: f.mode,
+                search: std::mem::take(&mut f.search),
+                sort: f.sort,
+                ascending: f.ascending,
+                ..Default::default()
+            };
+            self.dirty = true;
+        }
+        if count == 0 { 0 } else { top - y + 51 }
     }
     fn filters(&mut self, u: &mut Ui, x: i32, y: i32, w: i32) {
         u.rect(r(x, y, w, 200), 9, PANEL, EDGE);

@@ -176,6 +176,10 @@ pub fn run(win: &mut Window, app: &mut App, dir: &Path) -> Result<(), String> {
         ));
     }
     p.save("filters.png")?;
+    p.click(352, 303)?;
+    if !p.app.prefs.filter.stars.min.is_empty() || p.app.prefs.filter.stars.max != "6.5" {
+        return Err("Clearing a single star limit lost the opposite bound".into());
+    }
     p.click(347, 30)?;
     p.type_text("日本語🎵")?;
     if p.app.prefs.filter.search != "日本語🎵" {

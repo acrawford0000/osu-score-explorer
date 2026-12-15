@@ -716,6 +716,13 @@ impl App {
         };
         u.note(r(x + 143, y + 278, w - 160, 25), info);
         u.text(r(x + 24, y + 305, 270, 31), 6, 0, TEXT, "Attempt history");
+        if let Some(url) = &self.score_url
+            && u.link(r(x + 213, y + 305, 150, 31), "View score on osu!")
+            && !self.diagnostic
+            && let Err(e) = open::that_detached(url)
+        {
+            self.notice = format!("Could not open the browser ({e}). Visit {url}");
+        }
         if u.check(
             r(x + w - 259, y + 298, 235, 32),
             &mut self.any_mods,

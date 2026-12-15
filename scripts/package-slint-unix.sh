@@ -134,17 +134,19 @@ Source https://github.com/acrawford0000/osu-score-explorer/tree/$commit
 See LICENSE, THIRD_PARTY_NOTICES.md and the licenses included in this folder.
 EOF
 
-# Verify the archive layout and reader after extraction. Run no GUI and use
-# only a synthetic Realm file created outside the release folder.
+# Verify the archive layout and reader with a synthetic Realm outside the release.
+# Only hosted packaging jobs need a desktop launch.
 tar "${owners[@]}" -czf "$work/$asset" -C "$work" "$base"
 tar -xzf "$work/$asset" -C "$work/check"
 copy="$work/check/$base"
 diff -qr "$bundle" "$copy"
 "$copy/$name" --smoke-test
-if [[ $target == linux-x64 ]]; then
-    xvfb-run -a "$copy/$name" --desktop-test
-else
-    "$copy/$name" --desktop-test
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    if [[ $target == linux-x64 ]]; then
+        xvfb-run -a "$copy/$name" --desktop-test
+    else
+        "$copy/$name" --desktop-test
+    fi
 fi
 [[ -x $copy/$name && -x "$copy/Score Explorer.runtime/node" ]] || die "Executable permissions missing"
 (

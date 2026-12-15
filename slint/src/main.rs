@@ -134,6 +134,7 @@ struct App {
     advance: bool,
     selected: Option<usize>,
     detail: usize,
+    score_url: Option<String>,
     attempts: Attempts,
     any_mods: bool,
     history: usize,
@@ -358,6 +359,8 @@ impl App {
     fn detail(&mut self, data: &Catalog, index: usize) {
         self.notice.clear();
         self.detail = index;
+        self.score_url =
+            media::score_url(&self.path, &data.plays[index].id, data.plays[index].mode);
         if self.prefs.lookup
             && self.online.state.connected
             && self.art.cache.get(&index).is_none_or(|t| !t.replay)
