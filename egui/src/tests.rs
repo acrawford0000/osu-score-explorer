@@ -403,7 +403,17 @@ fn library_preview() {
                 .unwrap();
             h.set_size(egui::vec2(1350., 840.));
             settle(&mut h);
-            for (theme, name) in [("Explorer Light", "light"), ("Catppuccin", "dark")] {
+            for (theme, name) in [
+                ("Explorer Light", "light"),
+                ("Explorer Dark", "dark"),
+                ("Bento", "bento"),
+                ("Serika Dark", "serika"),
+                ("Nord", "nord"),
+                ("Paper", "paper"),
+                ("osu! Web Dark", "osu-web"),
+                ("Discord Dark", "discord"),
+                ("Catppuccin", "catppuccin"),
+            ] {
                 h.get_by_role_and_label(egui::Role::Button, "Library & settings")
                     .click();
                 settle(&mut h);

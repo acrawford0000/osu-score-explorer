@@ -301,7 +301,7 @@ fn sidebar(
 ) {
     let height = ui.clip_rect().height();
     let row = ((height - 285.) / 10.).clamp(30., 42.);
-    let compact = height < 760.;
+    let compact = height < 800.;
     ui.spacing_mut().item_spacing.y = 4.;
     ui.add_space(if compact { 2. } else { 18. });
     brand(ui);
@@ -349,7 +349,8 @@ fn sidebar(
     }
 
     let show_audio = !compact && !playing;
-    let reserve = row + if show_audio { 147. } else { 73. };
+    // Keep the version and theme switch visible below the Settings row.
+    let reserve = row + if show_audio { 184. } else { 98. };
     ui.add_space((ui.clip_rect().bottom() - ui.cursor().top() - reserve).max(9.));
     if show_audio {
         Frame::NONE
