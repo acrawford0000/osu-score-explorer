@@ -1,0 +1,64 @@
+name: Native desktop builds
+on:
+  push:
+    branches: [egui, nuklear]
+    paths:
+      - 'egui/**'
+      - 'nuklear/**'
+      - 'src-tauri/src/**'
+      - 'runtime/**'
+      - 'scripts/package-native-unix.sh'
+      - '.github/workflows/native-desktop.yml'
+permissions:
+  contents: read
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    env:
+      VARIANT: ${{ github.ref_name }}
+      REALM_DISABLE_ANALYTICS: '1'
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libgl1-mesa-dev libsdl2-dev libsdl2-ttf-dev fonts-dejavu-core fonts-noto-cjk xvfb
+      - name: macOS desktop dependencies
+        if: runner.os == 'macOS' && github.ref_name == 'nuklear'
+        run: brew install pkg-config sdl2 sdl2_ttf
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: ${{ github.ref_name }}
+          cache-on-failure: true
+      - name: Compile native client
+        run: cargo build --manifest-path "$VARIANT/Cargo.toml" --release --locked
+      - name: Package and smoke test
+        if: hashFiles('scripts/package-native-unix.sh') != ''
+        run: bash scripts/package-native-unix.sh "$VARIANT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: hashFiles('scripts/package-native-unix.sh') != ''
+        with:
+          name: ${{ github.ref_name }}-${{ matrix.os }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
