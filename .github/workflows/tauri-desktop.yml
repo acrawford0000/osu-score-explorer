@@ -50,14 +50,26 @@ jobs:
           npm run tauri build -- --ci --no-bundle -- --locked
           cargo test --manifest-path src-tauri/Cargo.toml --release --locked --lib
           git diff --exit-code HEAD --
-      - name: Check API credential storage in a disposable Secret Service session
-        if: runner.os == 'Linux'
+      - name: Test storing and removing dummy credentials in an isolated keyring
+        timeout-minutes: 4
+        shell: bash
         working-directory: src-tauri
         run: |
-          dbus-run-session -- bash -ec '
-            printf "%s" test | gnome-keyring-daemon --unlock --components=secrets
-            cargo test --release --locked --lib api_settings::tests::isolated_secret_service_roundtrip -- --ignored --exact
-          ' | tee "$RUNNER_TEMP/keyring-test.log"
+          test_cmd=(cargo test --release --locked --lib api_settings::tests::isolated_keyring_roundtrip -- --ignored --exact)
+          if [[ $RUNNER_OS == Linux ]]; then
+            dbus-run-session -- bash -ec '
+              printf "%s" test | gnome-keyring-daemon --unlock --components=secrets
+              exec "$@"
+            ' bash "${test_cmd[@]}"
+          else
+            chain="$RUNNER_TEMP/score-explorer-test.keychain-db"
+            security create-keychain -p test "$chain"
+            trap 'security delete-keychain "$chain"' EXIT
+            security unlock-keychain -p test "$chain"
+            security list-keychains -d user -s "$chain"
+            security default-keychain -d user -s "$chain"
+            "${test_cmd[@]}"
+          fi | tee "$RUNNER_TEMP/keyring-test.log"
           grep -F 'test result: ok. 1 passed' "$RUNNER_TEMP/keyring-test.log"
       - name: Package and verify the extracted app
         run: bash scripts/package-tauri-unix.sh

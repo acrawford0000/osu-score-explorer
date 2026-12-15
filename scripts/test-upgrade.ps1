@@ -84,9 +84,9 @@ function Install-App([string] $Installer, [switch] $FirstInstall) {
     }
 }
 
-function Start-App {
+function Start-App([string] $Program = $binary) {
     # The test needs a real, visible Windows main window to send CloseMainWindow.
-    $started = Start-Process -FilePath $binary -PassThru -WorkingDirectory $installPath
+    $started = Start-Process -FilePath $Program -PassThru -WorkingDirectory (Split-Path -Parent $Program)
     Start-Sleep -Seconds 4
     $started.Refresh()
     Write-Host "Desktop process $($started.Id) title $($started.MainWindowTitle) handle $($started.MainWindowHandle) exit code $($started.ExitCode)"
@@ -160,8 +160,8 @@ with sqlite3.connect(database, timeout=20) as db:
     }
 }
 
-function Test-PackagedReader {
-    $runtime = Join-Path $installPath 'Score Explorer.runtime'
+function Test-PackagedReader([string] $Folder = $installPath) {
+    $runtime = Join-Path $Folder 'Score Explorer.runtime'
     $node = Join-Path $runtime 'node.exe'
     & $node $driver 'reader' $runtime $env:RUNNER_TEMP
     if ($LASTEXITCODE -ne 0) {
@@ -289,4 +289,17 @@ $check = if ($Mode -in 'OnClose', 'Live') { 'remembered' } else { 'preserved' }
 Invoke-WebView $check '0.12.1'
 Close-App $upgradedApp
 Assert-Installed '0.12.1'
+if ($Mode -eq 'Direct') {
+    # The extracted app must remain portable even alongside a registered install.
+    $zip = Join-Path $assets 'osu-score-explorer-0.12.1-windows-x64-portable.zip'
+    $portable = Join-Path $assets 'Score Explorer'
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $assets)
+    Test-PackagedReader $portable
+    $name = 'Score Explorer.exe'
+    New-ItemProperty -LiteralPath $webViewPolicy -Name $name -PropertyType String -Value $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS | Out-Null
+    $app = Start-App (Join-Path $portable $name)
+    Invoke-WebView 'portable' '0.12.1'
+    Close-App $app
+    Assert-Installed '0.12.1'
+}
 Write-Host "The $Mode upgrade passed."

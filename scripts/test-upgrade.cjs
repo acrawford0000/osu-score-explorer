@@ -227,6 +227,14 @@ async function main() {
   } else if (action !== 'ready') {
     await verifyLibrary(page, gameSource);
     await verifyPreferences(page);
+    if (action === 'portable') {
+      assert.equal((await native(page, 'update_startup')).installed, false);
+      await page.getByRole('button', { name: 'Library & settings', exact: true }).click();
+      const settings = page.locator('#app-updates');
+      await settings.getByText(/Portable \/ standalone/).waitFor();
+      assert.equal(await settings.locator('select').inputValue(), 'manual');
+      assert.equal(await settings.locator('option[value="automatic"]').count(), 0);
+    }
     if (action === 'live') {
       await page.getByRole('button', { name: 'Library & settings', exact: true }).click();
       await page.getByRole('button', { name: 'Check for updates', exact: true }).click();

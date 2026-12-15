@@ -32,6 +32,7 @@ jobs:
           gh release download v0.12.0 -p '*-setup.exe' -D $dir
           if ($LASTEXITCODE) { throw 'Missing 0.12.0 setup' }
           $files = @('-p', '*-setup.exe', '-p', 'latest.json')
+          if ('${{ matrix.mode }}' -eq 'Direct') { $files += @('-p', '*-windows-x64-portable.zip') }
           gh release download v0.12.1 @files -D $dir
           if ($LASTEXITCODE) { throw 'Missing staged upgrade files' }
       - name: Wait for stable publication before checking the live feed
