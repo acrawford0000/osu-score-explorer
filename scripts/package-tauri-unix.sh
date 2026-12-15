@@ -44,8 +44,9 @@ binary="src-tauri/target/release/$name"
 commit=$(git rev-parse --verify HEAD)
 base="osu-$name-$version-$platform"
 asset="$base-portable.tar.gz"
-mkdir -p dist
-[[ ! -e dist/$asset && ! -e dist/$asset.sha256 ]] || die "Output already exists for $base"
+output=src-tauri/target/portable
+mkdir -p "$output"
+[[ ! -e $output/$asset && ! -e $output/$asset.sha256 ]] || die "Output already exists for $base"
 work=$(mktemp -d "${TMPDIR:-/tmp}/score-explorer.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 bundle="$work/$base"
@@ -120,12 +121,12 @@ copy="$work/check/$base"
 diff -qr "$bundle" "$copy"
 # Launch only on an ephemeral runner, never against an existing profile.
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then
-    launch=()
+    launch=(python3)
     if [[ $target == linux-x64 ]]; then
-        launch=(xvfb-run -a dbus-run-session --)
+        launch=(xvfb-run -a dbus-run-session -- python3)
         export LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1
     fi
-    "${launch[@]}" python3 - "$copy/$name" <<'PY'
+    "${launch[@]}" - "$copy/$name" <<'PY'
 import pathlib, sqlite3, subprocess, sys, time
 folder = ".local/share" if sys.platform.startswith("linux") else "Library/Application Support"
 library = pathlib.Path.home() / folder / "dev.score-explorer.desktop/library.sqlite"
@@ -178,4 +179,5 @@ JS
     "${digest[@]}" "$asset" > "$asset.sha256"
     cat "$asset.sha256"
 )
-mv "$work/$asset" "$work/$asset.sha256" dist/
+mv "$work/$asset" "$work/$asset.sha256" "$output/"
+[[ -s $output/$asset && -s $output/$asset.sha256 ]] || die "Missing portable archive"
