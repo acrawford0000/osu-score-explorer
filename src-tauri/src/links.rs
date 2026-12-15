@@ -22,7 +22,12 @@ fn open_browser(address: &str) -> Result<(), String> {
         Ok(())
     }
 }
-#[cfg(not(windows))]
+#[cfg(all(not(windows), feature = "desktop"))]
+fn open_browser(address: &str) -> Result<(), String> {
+    tauri_plugin_opener::open_url(address, None::<&str>)
+        .map_err(|err| format!("Could not start the browser ({err}). Open {address} manually."))
+}
+#[cfg(all(not(windows), not(feature = "desktop")))]
 fn open_browser(address: &str) -> Result<(), String> {
     Err(format!("Open {address} in your browser"))
 }
@@ -49,4 +54,32 @@ pub fn score_url(id: &str, mode: u8, legacy: bool) -> Result<String, String> {
 }
 pub fn open_score(id: &str, mode: u8, legacy: bool) -> Result<(), String> {
     open_browser(&score_url(id, mode, legacy)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_use_the_correct_osu_score_namespace() {
+        let unified = score_url("123", 3, false).unwrap();
+        let legacy = score_url("456", 2, true).unwrap();
+        assert_eq!(unified, "https://osu.ppy.sh/scores/123");
+        assert_eq!(legacy, "https://osu.ppy.sh/scores/fruits/456");
+    }
+
+    #[test]
+    fn invalid_score_fields_cannot_become_browser_arguments() {
+        for id in [
+            "",
+            "0",
+            "-1",
+            "1/../account",
+            "1?user=2",
+            "9223372036854775807",
+        ] {
+            assert!(score_url(id, 0, false).is_err(), "{id}");
+        }
+        assert!(score_url("42", 4, true).is_err());
+    }
 }

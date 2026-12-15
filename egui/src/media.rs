@@ -105,7 +105,7 @@ impl Media {
             api: api_settings::State::default(),
             client_id: String::new(),
             secret: String::new(),
-            restore: cfg!(windows) && !cfg!(test),
+            restore: true,
             replay: None,
             exports: ReplayActions::default(),
             last_export: None,
@@ -185,7 +185,8 @@ impl Media {
         if self.active.as_ref().is_some_and(Playback::ended) {
             self.active = None;
         }
-        if std::mem::take(&mut self.restore)
+        if !self.busy()
+            && std::mem::take(&mut self.restore)
             && let Some(path) = self.saved_api_cache()
             && path.is_file()
         {
@@ -589,6 +590,66 @@ mod tests {
     use rusqlite::params;
     use std::time::{Duration, Instant};
 
+    fn settle(harness: &mut Harness<'_, Media>) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        harness.step();
+        while harness.state().busy() || harness.state().restore {
+            assert!(Instant::now() < deadline, "media work did not finish");
+            thread::sleep(Duration::from_millis(4));
+            harness.step();
+        }
+        harness.run();
+    }
+
+    #[test]
+    fn reopening_checks_only_the_private_api_cache_and_allows_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("osu-api.sqlite");
+        let open = || {
+            Harness::builder()
+                .with_size([910.0, 1200.0])
+                .build_ui_state(
+                    |ui, media: &mut Media| {
+                        media.poll(ui.ctx());
+                        media.settings(ui, Path::new("unused.sqlite"), false);
+                    },
+                    Media::from_home(Some(dir.path().to_owned())),
+                )
+        };
+        let mut first = open();
+        settle(&mut first);
+        assert!(!first.state().api.saved && !cache.exists());
+        drop(first);
+
+        // Malformed records fail before any network or system keyring access.
+        score_explorer::library::db_for_inspection(&cache)
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO metadata VALUES('osu_api_connection_dpapi_v1','invalid fixture');
+                 INSERT INTO metadata VALUES('osu_api_connection_keyring_v1','invalid fixture');",
+            )
+            .unwrap();
+        let mut reopened = open();
+        settle(&mut reopened);
+        assert!(reopened.state().api.saved && !reopened.state().api.connected);
+        let message = &reopened.state().api.message;
+        assert!(!message.is_empty() && !message.contains("invalid fixture"));
+        reopened.get_by_label(message);
+
+        // Simulate the cache being cleared in a second window, then retry.
+        rusqlite::Connection::open(&cache)
+            .unwrap()
+            .execute(
+                "DELETE FROM metadata WHERE key LIKE 'osu_api_connection_%'",
+                [],
+            )
+            .unwrap();
+        reopened.get_by_label("Retry saved connection").click();
+        settle(&mut reopened);
+        assert!(!reopened.state().api.saved && !reopened.state().api.connected);
+        assert!(reopened.state().api.message.is_empty());
+    }
+
     #[test]
     fn offline_media_controls_check_local_replay_and_report_missing_audio() {
         let tmp = tempfile::tempdir().unwrap();
@@ -618,17 +679,6 @@ mod tests {
             },
             Media::default(),
         );
-
-        fn settle(harness: &mut Harness<'_, Media>) {
-            let deadline = Instant::now() + Duration::from_secs(3);
-            harness.step();
-            while harness.state().busy() {
-                assert!(Instant::now() < deadline, "media work did not finish");
-                thread::sleep(Duration::from_millis(4));
-                harness.step();
-            }
-            harness.run();
-        }
 
         harness.get_by_label("Check local replay").click();
         settle(&mut harness);

@@ -65,14 +65,9 @@ fn refresh_one(path: &Path, root: &Path) -> Result<(), String> {
     if metadata(&c, &stamp_key).as_deref() == Some(&fingerprint) {
         return Ok(());
     }
-    let scratch = path
-        .parent()
-        .ok_or("Missing cache directory")?
-        .join("replay-index")
-        .join(&install);
-    fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
-    let snapshot = scratch.join("snapshot.realm");
-    let output = scratch.join("replays.json");
+    let scratch = lazer::workspace(path)?;
+    let snapshot = scratch.path().join("snapshot.realm");
+    let output = scratch.path().join("replays.json");
     lazer::snapshot(&source, &snapshot)?;
     let runtime = lazer::runtime()?;
     let mut command = Command::new(runtime.join(lazer::NODE));
@@ -176,9 +171,12 @@ fn refresh_one(path: &Path, root: &Path) -> Result<(), String> {
         [&stamp_key, &fingerprint],
     )
     .map_err(|e| e.to_string())?;
+    if format!("media-3:{}:{}", root.display(), library::stamp(&source)?) != fingerprint {
+        return Err(
+            "client.realm changed during replay indexing. Retry when saving finishes.".into(),
+        );
+    }
     tx.commit().map_err(|e| e.to_string())?;
-    let _ = fs::remove_file(snapshot);
-    let _ = fs::remove_file(output);
     Ok(())
 }
 
@@ -265,7 +263,9 @@ pub fn filename(score: &Score) -> String {
         .filter(|ch| !ch.is_control() && !"<>:\"/\\|?*".contains(*ch))
         .take(160)
         .collect();
-    format!("{}.osr", clean.trim().trim_end_matches('.'))
+    // Leave room for " (9999).osr" even on byte-limited filesystems.
+    let stem = &clean[..clean.floor_char_boundary(240)];
+    format!("{}.osr", stem.trim().trim_end_matches('.'))
 }
 pub fn availability(
     path: &Path,
@@ -414,6 +414,15 @@ pub(crate) mod tests {
     use super::*;
     pub(crate) fn score(source: &str) -> Score {
         serde_json::from_value(serde_json::json!({"id":format!("{source}:fixture"),"mapHash":"0123456789abcdef0123456789abcdef","player":"Fixture","date":"2017-01-01T00:00:00Z","mode":0,"title":"Title?","artist":"Artist","difficulty":"Test","mapper":"Test","mods":0,"n300":99,"n100":1,"n50":0,"misses":0,"combo":100,"maxCombo":100,"rawScore":12345,"accuracy":99.0,"fc":true,"ss":false,"stars":null,"pp":null,"fcPp":null,"source":source,"status":"Fixture","hasArtwork":false})).unwrap()
+    }
+    #[test]
+    fn long_unicode_filenames_leave_space_for_duplicate_suffixes() {
+        let mut play = score("lazer");
+        play.title = "長い🎵".repeat(90);
+        let filename = filename(&play);
+        let stem = filename.strip_suffix(".osr").unwrap();
+        assert!(stem.contains("長い🎵"));
+        assert!(format!("{stem} (9999).osr").len() <= 255);
     }
     pub(crate) fn replay_bytes(score: &Score, version: u32) -> Vec<u8> {
         let replay = osu_db::Replay {

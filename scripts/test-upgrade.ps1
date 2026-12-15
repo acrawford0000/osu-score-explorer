@@ -18,8 +18,8 @@ $gameSource = Join-Path $env:RUNNER_TEMP 'Upgrade test game source'
 $debugPort = 9222
 $driver = Join-Path $PSScriptRoot 'test-upgrade.cjs'
 $testDependencies = Join-Path $env:RUNNER_TEMP 'score-explorer-test-dependencies'
-$previous = Join-Path $assets 'osu-score-explorer-0.11.0-windows-x64-setup.exe'
-$final = Join-Path $assets 'osu-score-explorer-0.12.0-windows-x64-setup.exe'
+$previous = Join-Path $assets 'osu-score-explorer-0.12.0-windows-x64-setup.exe'
+$final = Join-Path $assets 'osu-score-explorer-0.12.1-windows-x64-setup.exe'
 $manifest = Join-Path $assets 'latest.json'
 $knownInstallPaths = @(
     (Join-Path $env:LOCALAPPDATA 'Score Explorer')
@@ -84,9 +84,9 @@ function Install-App([string] $Installer, [switch] $FirstInstall) {
     }
 }
 
-function Start-App {
+function Start-App([string] $Program = $binary) {
     # The test needs a real, visible Windows main window to send CloseMainWindow.
-    $started = Start-Process -FilePath $binary -PassThru -WorkingDirectory $installPath
+    $started = Start-Process -FilePath $Program -PassThru -WorkingDirectory (Split-Path -Parent $Program)
     Start-Sleep -Seconds 4
     $started.Refresh()
     Write-Host "Desktop process $($started.Id) title $($started.MainWindowTitle) handle $($started.MainWindowHandle) exit code $($started.ExitCode)"
@@ -160,8 +160,8 @@ with sqlite3.connect(database, timeout=20) as db:
     }
 }
 
-function Test-PackagedReader {
-    $runtime = Join-Path $installPath 'Score Explorer.runtime'
+function Test-PackagedReader([string] $Folder = $installPath) {
+    $runtime = Join-Path $Folder 'Score Explorer.runtime'
     $node = Join-Path $runtime 'node.exe'
     & $node $driver 'reader' $runtime $env:RUNNER_TEMP
     if ($LASTEXITCODE -ne 0) {
@@ -178,7 +178,7 @@ function Wait-ForUpdate([switch] $Restart, [int] $PreviousProcessId) {
             throw 'Score Explorer reopened during its update on close.'
         }
         $entries = @(Get-InstallEntries)
-        if ($entries.Count -eq 1 -and $entries[0].DisplayVersion -eq '0.12.0') {
+        if ($entries.Count -eq 1 -and $entries[0].DisplayVersion -eq '0.12.1') {
             if ($Restart -and $runningApps.Count -eq 1 -and $runningApps[0].Id -ne $PreviousProcessId) {
                 if ($runningApps[0].Path -ne $binary) { throw 'The relaunched app has a different installation path.' }
                 return $runningApps[0]
@@ -190,7 +190,7 @@ function Wait-ForUpdate([switch] $Restart, [int] $PreviousProcessId) {
         }
         Start-Sleep -Milliseconds 500
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw "The $Mode update to 0.12.0 did not complete. Current uninstall entries: $($entries.DisplayVersion -join ', ')"
+    throw "The $Mode update to 0.12.1 did not complete. Current uninstall entries: $($entries.DisplayVersion -join ', ')"
 }
 
 $existingPaths = @($installPath, $dataPath) + $knownInstallPaths
@@ -203,12 +203,12 @@ if ($Mode -ne 'Direct') { $required += $manifest }
 foreach ($path in $required) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing upgrade fixture $path." }
 }
-$previousHash = '2b7bc6ad97ff4b84d1b4c7ddcfe26b4582576f485a901c9838b3276e0c38a692'
+$previousHash = '315f7b919512b3b8fd8d707f4a280995781903ee5f58d20c06e90cb4930896f2'
 if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $previousHash) {
-    throw 'The 0.11.0 installer differs from the official released asset.'
+    throw 'The 0.12.0 installer differs from the official released asset.'
 }
-if ($Mode -ne 'Direct' -and (Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json).version -ne '0.12.0') {
-    throw 'The update manifest must advertise 0.12.0.'
+if ($Mode -ne 'Direct' -and (Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json).version -ne '0.12.1') {
+    throw 'The update manifest must advertise 0.12.1.'
 }
 
 & npm install --prefix $testDependencies --no-audit --no-fund --ignore-scripts 'playwright-core@1.58.2'
@@ -224,21 +224,21 @@ if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
     New-ItemProperty -LiteralPath $webViewPolicy -Name 'score-explorer.exe' -PropertyType String -Value $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS | Out-Null
 }
 
-Write-Host 'Installing the official 0.11.0 release at a custom path.'
+Write-Host 'Installing the official 0.12.0 release at a custom path.'
 Install-App $previous -FirstInstall
-Assert-Installed '0.11.0'
+Assert-Installed '0.12.0'
 $oldApp = Start-App
-Invoke-WebView 'ready' '0.11.0'
+Invoke-WebView 'ready' '0.12.0'
 Seed-Library
-Invoke-WebView 'seed' '0.11.0'
+Invoke-WebView 'seed' '0.12.0'
 Close-App $oldApp
 
 $upgradedApp = $null
 if ($Mode -eq 'Direct') {
-    Write-Host 'Upgrading directly with the 0.12.0 release installer.'
+    Write-Host 'Upgrading directly with the 0.12.1 release installer.'
     Install-App $final
 } else {
-    # Exercise the actual published 0.11.0 updater in the seeded profile.
+    # Exercise the actual published 0.12.0 updater in the seeded profile.
     $updates = Join-Path $dataPath 'updates'
     New-Item -ItemType Directory -Path $updates -Force | Out-Null
     $stagedManifest = Join-Path $updates 'latest.json'
@@ -255,38 +255,51 @@ if ($Mode -eq 'Direct') {
     switch ($Mode) {
         { $_ -in 'OnClose', 'Live' } {
             $action = if ($Mode -eq 'Live') { 'live' } else { 'queue' }
-            Invoke-WebView $action '0.11.0'
+            Invoke-WebView $action '0.12.0'
             if ($Mode -eq 'Live' -and (Get-FileHash -LiteralPath $stagedInstaller).Hash -ne (Get-FileHash -LiteralPath $final).Hash) {
                 throw 'The app downloaded different installer bytes.'
             }
-            Assert-Installed '0.11.0'
+            Assert-Installed '0.12.0'
             Write-Host 'Closing the app normally to trigger the queued update.'
             Close-App $updaterApp
             Wait-ForUpdate
         }
         'Restart' {
-            Invoke-WebView 'restart' '0.11.0'
+            Invoke-WebView 'restart' '0.12.0'
             $upgradedApp = Wait-ForUpdate -Restart -PreviousProcessId $updaterApp.Id
         }
         'Reject' {
-            Invoke-WebView 'reject' '0.11.0'
+            Invoke-WebView 'reject' '0.12.0'
             if ((Test-Path -LiteralPath $stagedInstaller) -or (Test-Path -LiteralPath $stagedManifest)) {
                 throw 'The app did not clear the invalid staged update.'
             }
             Close-App $updaterApp
             Start-Sleep -Seconds 8
-            Assert-Installed '0.11.0'
+            Assert-Installed '0.12.0'
             Write-Host 'The tampered update was rejected and the previous installation is intact.'
             return
         }
     }
 }
 
-Assert-Installed '0.12.0'
+Assert-Installed '0.12.1'
 Test-PackagedReader
 if (-not $upgradedApp) { $upgradedApp = Start-App }
 $check = if ($Mode -in 'OnClose', 'Live') { 'remembered' } else { 'preserved' }
-Invoke-WebView $check '0.12.0'
+Invoke-WebView $check '0.12.1'
 Close-App $upgradedApp
-Assert-Installed '0.12.0'
+Assert-Installed '0.12.1'
+if ($Mode -eq 'Direct') {
+    # The extracted app must remain portable even alongside a registered install.
+    $zip = Join-Path $assets 'osu-score-explorer-0.12.1-windows-x64-portable.zip'
+    $portable = Join-Path $assets 'Score Explorer'
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $assets)
+    Test-PackagedReader $portable
+    $name = 'Score Explorer.exe'
+    New-ItemProperty -LiteralPath $webViewPolicy -Name $name -PropertyType String -Value $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS | Out-Null
+    $app = Start-App (Join-Path $portable $name)
+    Invoke-WebView 'portable' '0.12.1'
+    Close-App $app
+    Assert-Installed '0.12.1'
+}
 Write-Host "The $Mode upgrade passed."

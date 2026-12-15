@@ -25,7 +25,9 @@ The import runs once. Existing native settings, notes and searches take priority
 - **Use Tauri settings too…** saves a backup in a `before-import-` folder under the native preferences directory before replacing display, filter and replay settings. Searches and retries still merge.
 - If the profile changed during import, close the Tauri app and try the import again.
 
-To reuse an encrypted Windows connection, choose **Use saved Tauri connection** under **osu! API connection**, then **Connect osu! API** to go online. Confirm the destination in **Missing beatmaps** before enabling automatic downloads.
+Copying a library leaves its API connection behind. To reuse a Tauri connection saved under the same OS account, choose **Use saved Tauri connection** under **osu! API connection**, then **Connect osu! API** when ready. Changes in egui leave Tauri’s connection alone. Confirm the destination in **Missing beatmaps** before enabling automatic downloads.
+
+The egui preview saves its own connection in `osu-api.sqlite` with Windows DPAPI, or uses a separate entry in macOS Keychain or your Linux desktop’s Secret Service. Saved connections reconnect on startup. **Disconnect** keeps the details and stops automatic reconnection. **Forget saved connection** removes them. If secure storage is unavailable for a new connection on macOS or Linux, it lasts for that session. Unlock the store and connect again to save it.
 
 ## Everyday controls
 
@@ -42,7 +44,7 @@ To reuse an encrypted Windows connection, choose **Use saved Tauri connection** 
 
 Open **Library & settings → Check for egui updates** to see [egui releases](https://github.com/acrawford0000/osu-score-explorer/releases?q=egui). Install egui previews manually. Update settings and pending installers stay with Tauri.
 
-**Import notices** in **Library & settings** shows warnings retained in the library across reloads. Linux and macOS connections to the osu! API last for the session. Only Windows can save encrypted connections or reuse an installed Tauri connection.
+**Import notices** in **Library & settings** shows warnings retained in the library across reloads.
 
 On Windows, the writable index is in `%LOCALAPPDATA%\dev.score-explorer.native`. Native preferences and saved retries are in `%LOCALAPPDATA%\dev.score-explorer.egui`. The same two directory names are under `$XDG_DATA_HOME` (normally `~/.local/share`) on Linux and `~/Library/Application Support` on macOS. Passing a SQLite file on the command line skips automatic migration and uses session-only settings and retries.
 

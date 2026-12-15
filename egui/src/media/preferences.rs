@@ -201,11 +201,13 @@ impl Media {
     fn api_settings(&mut self, ui: &mut Ui) {
         ui.heading("osu! API connection");
         ui.label("One connection for online replays and missing beatmap lookup. Your friends do not need to sign in.");
-        if cfg!(windows)
-            && self.settings_dir.is_some()
-            && !self.api.saved
+        if self.settings_dir.is_none() {
+            ui.label("Open the app normally to use its private API connection.");
+            return;
+        }
+        if !self.api.saved
             && !self.api.connected
-            && let Some(source) = crate::library_tools::installed_path()
+            && let Some(source) = crate::library_tools::installed_path().filter(|p| p.is_file())
         {
             ui.horizontal_wrapped(|ui| {
                 if ui
@@ -222,7 +224,7 @@ impl Media {
                         Err(error) => self.feedback = error,
                     }
                 }
-                ui.label("Copy encrypted details for this Windows account. You'll stay offline until you connect.");
+                ui.label("Copy saved details to this app. You'll stay offline until you connect.");
             });
         }
         ui.label("1. Sign in to the osu! website.");
@@ -244,7 +246,10 @@ impl Media {
             ui.add(TextEdit::singleline(&mut self.client_id).desired_width(100.0))
                 .labelled_by(label.id);
             let label = ui.label("Client Secret");
-            let hint = if self.api.saved {
+            let hint = if self.api.saved
+                && !self.api.client_id.is_empty()
+                && self.client_id.trim() == self.api.client_id
+            {
                 "Saved client secret"
             } else {
                 "Paste your client secret"
@@ -269,7 +274,8 @@ impl Media {
                 .add_enabled(
                     ready
                         && !self.client_id.trim().is_empty()
-                        && (self.api.saved || !self.secret.trim().is_empty()),
+                        && ((self.api.saved && self.client_id.trim() == self.api.client_id)
+                            || !self.secret.trim().is_empty()),
                     Button::new(label),
                 )
                 .clicked()
@@ -281,17 +287,7 @@ impl Media {
                 let service = self.service();
                 match self.cache_path() {
                     Ok(cache) => self.start(&ctx, move || {
-                        if cfg!(windows) {
-                            api_settings::connect(&cache, &service, credentials).map(Done::Api)
-                        } else {
-                            let id = credentials.client_id.clone();
-                            service.connect(credentials)?;
-                            Ok(Done::Api(api_settings::State {
-                                connected: true,
-                                client_id: id,
-                                ..Default::default()
-                            }))
-                        }
+                        api_settings::connect(&cache, &service, credentials).map(Done::Api)
                     }),
                     Err(error) => self.feedback = error,
                 }
@@ -307,10 +303,7 @@ impl Media {
                     let service = self.service();
                     match self.cache_path() {
                         Ok(cache) => self.start(&ctx, move || {
-                            if !cfg!(windows) {
-                                service.disconnect();
-                                Ok(Done::Api(api_settings::State::default()))
-                            } else if forget {
+                            if forget {
                                 api_settings::forget(&cache, &service).map(Done::Api)
                             } else {
                                 api_settings::disconnect(&cache, &service).map(Done::Api)
@@ -321,8 +314,19 @@ impl Media {
                 }
             }
         });
-        let status = if self.api.connected {
-            "Connected for this session."
+        if self.api.saved
+            && self.api.client_id.is_empty()
+            && ui
+                .add_enabled(ready, Button::new("Retry saved connection"))
+                .clicked()
+        {
+            self.restore = true;
+            ctx.request_repaint();
+        }
+        let status = if self.api.connected && self.api.saved {
+            "Connected. This app will reconnect automatically on startup."
+        } else if self.api.connected {
+            "Connected for this session only."
         } else {
             "Offline. Local replay and song features are available."
         };
@@ -330,11 +334,7 @@ impl Media {
         if !self.api.message.is_empty() {
             ui.label(&self.api.message);
         }
-        if cfg!(windows) {
-            ui.label("Successful connections are encrypted for this Windows account. The native app reconnects automatically when you reopen it.");
-        } else {
-            ui.label("Enter your credentials each session to use online features.");
-        }
+        ui.label("Saved connections use your OS account. Disconnect to stay offline on startup and keep your saved details.");
     }
 }
 

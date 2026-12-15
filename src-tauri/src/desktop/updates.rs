@@ -310,7 +310,7 @@ pub(super) async fn download_update(
         .try_acquire()
         .map_err(|_| "An update is already downloading.")?;
     if !installed() {
-        return Err("Get the portable ZIP from GitHub Releases.".into());
+        return Err("Get the portable archive from GitHub Releases.".into());
     }
     let mut cancelled = updates.cancel.subscribe();
     if automatic && !unmetered() {

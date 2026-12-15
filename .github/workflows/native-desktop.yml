@@ -40,7 +40,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxi-dev libgl1-mesa-dev libsdl2-dev libpango1.0-dev libcairo2-dev libxrandr-dev libxcursor-dev libxinerama-dev libssl-dev fonts-dejavu-core fonts-noto-cjk xvfb
+          sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxi-dev libgl1-mesa-dev libsdl2-dev libpango1.0-dev libcairo2-dev libxrandr-dev libxcursor-dev libxinerama-dev libssl-dev libdbus-1-dev fonts-dejavu-core fonts-noto-cjk xvfb
       - name: macOS desktop dependencies
         if: runner.os == 'macOS' && github.ref_name == 'nuklear'
         run: brew install pkgconf sdl2 pango cairo
@@ -52,6 +52,11 @@ jobs:
           cache-on-failure: true
       - name: Compile native client
         run: cargo build --manifest-path "$VARIANT/Cargo.toml" --release --locked
+      - name: Check API startup and library copy isolation
+        run: |
+          cargo test --manifest-path "$VARIANT/Cargo.toml" --release --locked -- \
+            reopening_checks_only_the_private_api_cache_and_allows_retry \
+            a_native_copy_includes_committed_wal_and_is_independent
       - name: Package and smoke test
         run: bash scripts/package-native-unix.sh "$VARIANT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
