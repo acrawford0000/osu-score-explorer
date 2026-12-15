@@ -8,19 +8,21 @@ use crate::{
 };
 mod browser;
 mod screens;
-const BG: i32 = 0x2d394d;
-const SIDE: i32 = 0x252f40;
-const PANEL: i32 = 0x313f55;
-const EDGE: i32 = 0x455b76;
-const TEXT: i32 = 0xfffaf8;
-const SUB: i32 = 0xb5c9e2;
-const MUTED: i32 = 0x90a8c5;
-const PINK: i32 = 0xff7892;
-const GREEN: i32 = 0x9ce2c3;
-const GOLD: i32 = 0xffd48b;
-const HOVER: i32 = 0x3a4a62;
-const ACTIVE: i32 = 0x3a374a;
-const NONE: i32 = -1;
+mod settings;
+mod sharing;
+pub(crate) const BG: i32 = 0x2d394d;
+pub(crate) const SIDE: i32 = 0x252f40;
+pub(crate) const PANEL: i32 = 0x313f55;
+pub(crate) const EDGE: i32 = 0x455b76;
+pub(crate) const TEXT: i32 = 0xfffaf8;
+pub(crate) const SUB: i32 = 0xb5c9e2;
+pub(crate) const MUTED: i32 = 0x90a8c5;
+pub(crate) const PINK: i32 = 0xff7892;
+pub(crate) const GREEN: i32 = 0x9ce2c3;
+pub(crate) const GOLD: i32 = 0xffd48b;
+pub(crate) const HOVER: i32 = 0x3a4a62;
+pub(crate) const ACTIVE: i32 = 0x3a374a;
+pub(crate) const NONE: i32 = -1;
 fn pp(n: Option<f64>) -> String {
     n.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into())
 }
@@ -45,13 +47,13 @@ fn metric(s: Sort) -> &'static str {
     }
 }
 impl Ui<'_> {
-    fn label(&self, b: Rect, s: &str) {
+    pub(crate) fn label(&self, b: Rect, s: &str) {
         self.text(b, 2, 0, TEXT, s)
     }
-    fn note(&self, b: Rect, s: &str) {
+    pub(crate) fn note(&self, b: Rect, s: &str) {
         self.text(b, 1, 0, SUB, s)
     }
-    fn button(&mut self, b: Rect, s: &str, active: bool) -> bool {
+    pub(crate) fn button(&mut self, b: Rect, s: &str, active: bool) -> bool {
         self.rect(
             b,
             6,
@@ -67,13 +69,13 @@ impl Ui<'_> {
         self.text(b.inset(3), 2, 1, if active { PINK } else { TEXT }, s);
         self.click(b)
     }
-    fn pick(&mut self, b: Rect, s: &str) -> bool {
+    pub(crate) fn pick(&mut self, b: Rect, s: &str) -> bool {
         self.rect(b, 6, if self.hover(b) { HOVER } else { SIDE }, EDGE);
         self.text(r(b.x + 12, b.y, b.w - 32, b.h), 2, 0, TEXT, s);
         self.text(r(b.x + b.w - 24, b.y, 18, b.h), 1, 1, TEXT, "▼");
         self.click(b)
     }
-    fn check(&mut self, b: Rect, on: &mut bool, s: &str) -> bool {
+    pub(crate) fn check(&mut self, b: Rect, on: &mut bool, s: &str) -> bool {
         let y = b.y + (b.h - 14) / 2;
         self.rect(
             r(b.x, y, 14, 14),
@@ -92,21 +94,22 @@ impl Ui<'_> {
             false
         }
     }
-    fn field(&mut self, b: Rect, title: &str, value: &mut String, hint: &str) -> bool {
+    pub(crate) fn field(&mut self, b: Rect, title: &str, value: &mut String, hint: &str) -> bool {
         self.note(r(b.x, b.y, b.w, 17), title);
         self.edit(r(b.x, b.y + 21, b.w, b.h - 21), value, hint, false)
     }
-    fn link(&mut self, b: Rect, text: &str) -> bool {
+    pub(crate) fn link(&mut self, b: Rect, text: &str) -> bool {
         self.text(b, 2, 1, if self.hover(b) { TEXT } else { PINK }, text);
         self.click(b)
     }
-    fn full(&self) -> Rect {
+    pub(crate) fn full(&self) -> Rect {
         r(0, 0, self.i.w, self.i.h)
     }
 }
 
 impl App {
     pub fn draw(&mut self, u: &mut Ui) {
+        u.theme(&self.prefs.theme);
         self.next_paint = false;
         let previous_page = self.analysis.page;
         if u.i.action == 27 {
@@ -118,7 +121,7 @@ impl App {
                 self.notice.clear();
             }
         }
-        if u.i.action == 116 && self.popup == Popup::None {
+        if u.i.action == 116 && self.popup == Popup::None && !self.working() {
             self.reload();
         }
         if u.i.action == 70 {
@@ -147,9 +150,27 @@ impl App {
                 ) {
                     self.open_library();
                 }
-                if u.button(r(b.x + 340, b.y + 118, 130, 38), "Retry", false) {
+                if u.button(r(b.x + 340, b.y + 118, 130, 38), "Retry", false) && !self.working() {
                     self.reload();
                 }
+            }
+            if self.store.is_some()
+                && !self.path.exists()
+                && self.loading.is_none()
+                && !self.working()
+            {
+                if u.button(
+                    r(b.x + 136, b.y + 205, 328, 40),
+                    "Start a new library from stable or lazer",
+                    true,
+                ) {
+                    self.settings_tab = 1;
+                    self.analysis.page = Page::Settings;
+                    self.tools.bootstrap(None);
+                }
+            }
+            if let Some(msg) = self.tools.message() {
+                u.label(r(20, b.y + 252, u.i.w - 40, 28), msg);
             }
             self.next_paint = u.redraw;
             return;
@@ -191,7 +212,9 @@ impl App {
             }
         }
         if modal {
-            if self.popup == Popup::Detail {
+            if self.popup == Popup::Searches || self.popup == Popup::Share {
+                self.manage_scores(u, &data, side);
+            } else if self.popup == Popup::Detail {
                 self.details(u, &data, side);
             } else {
                 self.menu(u, &data, side);
@@ -199,8 +222,8 @@ impl App {
         }
         self.next_paint = u.redraw;
     }
-    fn open_library(&mut self) {
-        if self.diagnostic {
+    pub(crate) fn open_library(&mut self) {
+        if self.diagnostic || self.working() {
             return;
         }
         if let Some(p) = rfd::FileDialog::new()
@@ -209,6 +232,8 @@ impl App {
         {
             self.save();
             self.store = None;
+            self.tools = Default::default();
+            self.online = Default::default();
             self.prefs = Default::default();
             self.path = p;
             self.reload();
@@ -503,7 +528,7 @@ impl App {
             }
         }
     }
-    fn scroll(&mut self, u: &mut Ui, top: i32, total: i32, step: i32) {
+    pub(crate) fn scroll(&mut self, u: &mut Ui, top: i32, total: i32, step: i32) {
         let h = (u.i.h - top).max(1);
         let max = (total - h).max(0);
         if !u.blocked {

@@ -4,8 +4,11 @@ mod catalog;
 mod diagnostics;
 mod legacy;
 mod media;
+mod online;
 mod query;
 mod retry;
+mod theme;
+mod tools;
 mod ui;
 mod window;
 
@@ -29,6 +32,17 @@ struct Settings {
     romanized: bool,
     volume: f32,
     export: Option<PathBuf>,
+    metric: query::Sort,
+    monthly: bool,
+    unique: bool,
+    settings_version: u8,
+    native: bool,
+    theme: String,
+    launchers: score_explorer::replay_actions::Launchers,
+    reveal: bool,
+    lookup: bool,
+    recovery: String,
+    saved: std::collections::BTreeMap<String, (Filter, Option<String>)>,
     retries: Lists,
 }
 impl Default for Settings {
@@ -40,6 +54,17 @@ impl Default for Settings {
             romanized: true,
             volume: 0.5,
             export: None,
+            metric: query::Sort::Stars,
+            monthly: false,
+            unique: false,
+            settings_version: 0,
+            native: false,
+            theme: "bento".into(),
+            launchers: Default::default(),
+            reveal: false,
+            lookup: true,
+            recovery: String::new(),
+            saved: Default::default(),
             retries: Lists::new(),
         }
     }
@@ -74,9 +99,21 @@ enum Popup {
     Mode,
     Sort,
     Detail,
+    Searches,
+    Share,
 }
 #[derive(Default)]
 struct App {
+    tools: tools::LibraryTools,
+    online: online::Online,
+    settings_tab: usize,
+    retry_rescan: bool,
+    refresh_due: bool,
+    save_name: String,
+    visible: Vec<usize>,
+    share_batch: Vec<usize>,
+    copied: usize,
+    marked: std::collections::BTreeSet<usize>,
     path: PathBuf,
     store: Option<PathBuf>,
     prefs: Settings,
@@ -132,14 +169,52 @@ impl App {
                 }
             }
         }
+        if let Some(file) = &app.store {
+            let installed = app.path.clone();
+            if let Err(err) = legacy::upgrade(&mut app.prefs, &installed) {
+                app.notice = format!("Some settings could not be transferred. {err}");
+            }
+            app.online.init(file.with_file_name("online.sqlite"));
+            app.tools.set_service(app.online.service.clone());
+            if app.prefs.native
+                && let Some(path) = tools::native_path().filter(|p| p.is_file())
+            {
+                app.path = path;
+                app.tools.watch(&app.path);
+            }
+        }
         if app.prefs.filter.mode.is_some_and(|m| m >= 4) {
             app.prefs.filter.mode = Some(0)
         }
         app.prefs.volume = app.prefs.volume.clamp(0., 1.);
+        app.analysis.metric = app.prefs.metric;
+        app.analysis.monthly = app.prefs.monthly;
+        app.analysis.unique = app.prefs.unique;
         app.reload();
         app
     }
+    fn working(&self) -> bool {
+        self.loading.is_some()
+            || self.media.job.is_some()
+            || self.tools.busy()
+            || self.online.busy()
+    }
+    fn switch_library(&mut self, path: PathBuf) {
+        self.prefs.native = tools::native_path().as_ref() == Some(&path);
+        self.path = path;
+        if !self.prefs.native {
+            self.tools = Default::default();
+            self.tools.set_service(self.online.service.clone());
+        } else if self.store.is_some() {
+            self.tools.watch(&self.path);
+        }
+        self.save();
+        self.reload();
+    }
     fn save(&mut self) {
+        self.prefs.metric = self.analysis.metric;
+        self.prefs.monthly = self.analysis.monthly;
+        self.prefs.unique = self.analysis.unique;
         if let Some(file) = &self.store
             && let Err(e) = self.prefs.save(file)
         {
@@ -151,6 +226,16 @@ impl App {
             return;
         }
         self.data = None;
+        self.marked.clear();
+        self.visible.clear();
+        self.share_batch.clear();
+        self.copied = 0;
+        self.media.last_file = None;
+        self.media.playing = None;
+        self.online.clear_checks();
+        self.report = Default::default();
+        self.retry = Default::default();
+        self.attempts = Default::default();
         self.order = Order::default();
         self.rows.clear();
         self.art = Default::default();
@@ -169,6 +254,28 @@ impl App {
         });
     }
     fn poll(&mut self) {
+        self.online.poll();
+        if let Some(path) = self.tools.poll() {
+            if path != self.path {
+                self.switch_library(path);
+            } else {
+                self.refresh_due = true;
+            }
+        }
+        if self.retry_rescan && !self.tools.busy() && self.loading.is_none() {
+            self.retry_rescan = false;
+            if self.store.is_some() && self.prefs.native {
+                self.tools.retry_scan(&self.path);
+            }
+        }
+        if self.refresh_due
+            && self.loading.is_none()
+            && self.media.job.is_none()
+            && !self.tools.calculating()
+        {
+            self.refresh_due = false;
+            self.reload();
+        }
         if let Some(note) = self.media.poll() {
             self.notice = note;
         }
@@ -181,6 +288,13 @@ impl App {
                         None => data.default_player,
                     };
                     retry::relink(&mut self.prefs.retries, &data);
+                    if data.plays.is_empty()
+                        && self.prefs.native
+                        && self.analysis.page != Page::Settings
+                    {
+                        self.analysis.page = Page::Settings;
+                        self.settings_tab = 1;
+                    }
                     self.data = Some(Arc::new(data));
                     self.loading = None;
                     self.dirty = true;
@@ -241,7 +355,11 @@ impl App {
         }
     }
     fn detail(&mut self, data: &Catalog, index: usize) {
+        self.notice.clear();
         self.detail = index;
+        if self.prefs.lookup && self.online.state.connected {
+            self.online.check(&self.path, &data.plays[index].id);
+        }
         self.popup = Popup::Detail;
         self.history = 0;
         self.attempts = Attempts::find(data, index, self.any_mods);
@@ -264,7 +382,28 @@ impl App {
         self.save();
     }
     fn export(&mut self, data: &Catalog, index: usize) {
+        self.replay(data, index, false, false);
+    }
+    fn replay(&mut self, data: &Catalog, index: usize, launch: bool, online: bool) {
         if self.diagnostic || self.media.job.is_some() {
+            return;
+        }
+        let path = self.path.clone();
+        let id = data.plays[index].id.clone();
+        let actions = self.media.actions.clone();
+        let launchers = self.prefs.launchers.clone();
+        let open = move |file: &Path| -> Result<(), String> {
+            media::open_replay(&actions, &launchers, launchers.preferred(), file)
+        };
+        if launch
+            && let Some((known, file)) = &self.media.last_file
+            && *known == id
+        {
+            let file = file.clone();
+            self.media.start(move || {
+                open(&file)?;
+                Ok(media::Done::Message("Opened replay in osu!.".into()))
+            });
             return;
         }
         let Some(dir) = self.prefs.export.clone().or_else(|| {
@@ -275,11 +414,47 @@ impl App {
             return;
         };
         self.prefs.export = Some(dir.clone());
-        let path = self.path.clone();
-        let id = data.plays[index].id.clone();
+        self.save();
+        let actions = self.media.actions.clone();
+        let reveal = self.prefs.reveal;
+        let cache = self.online.cache.clone();
+        let service = self.online.service.clone();
         self.media.start(move || {
-            score_explorer::replays::export_read_only(&path, &id, &dir)
-                .map(|file| media::Done::Export(id, file))
+            let file = if online {
+                service.export_read_only(
+                    &path,
+                    cache.as_deref().ok_or("Connect the osu! API first.")?,
+                    &id,
+                    &dir,
+                )?
+            } else {
+                match score_explorer::replays::export_read_only(&path, &id, &dir) {
+                    Ok(file) => file,
+                    Err(e) => {
+                        if let Some(cache) = cache.filter(|c| c.is_file()) {
+                            score_explorer::online_replays::copy_cached_replay(
+                                &path, &cache, &id, &dir,
+                            )?
+                            .ok_or(e)?
+                        } else {
+                            return Err(e);
+                        }
+                    }
+                }
+            };
+            actions.record_export(&file);
+            let next = if launch {
+                open(&file)
+            } else if reveal {
+                media::reveal(&actions, &file)
+            } else {
+                Ok(())
+            };
+            let msg = match next {
+                Ok(()) => format!("Saved {}", file.display()),
+                Err(e) => format!("Saved replay. {e}"),
+            };
+            Ok(media::Done::Export(id, file, msg))
         });
     }
     fn timeout(&self) -> i32 {
@@ -287,6 +462,8 @@ impl App {
             0
         } else if self.loading.is_some() || self.art.pending || self.media.job.is_some() {
             16
+        } else if self.tools.busy() || self.online.busy() || self.retry_rescan || self.refresh_due {
+            100
         } else if self.media.playing.is_some() {
             250
         } else {
@@ -296,6 +473,9 @@ impl App {
 }
 fn run() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--smoke-test")) {
+        return diagnostics::smoke(std::env::args_os().nth(2).map(PathBuf::from));
+    }
     let mut probe = None;
     let mut source = None;
     let mut retry = false;
@@ -328,6 +508,7 @@ fn run() -> Result<(), String> {
         app.prefs.cards = false;
     }
     if retry {
+        app.retry_rescan = true;
         app.analysis.page = Page::Retry;
         app.prefs.filter.mode = Some(0);
     }
@@ -345,7 +526,7 @@ fn run() -> Result<(), String> {
 }
 fn main() {
     if let Err(e) = run() {
-        if std::env::args_os().any(|a| a == "--probe") {
+        if std::env::args_os().any(|a| a == "--probe" || a == "--smoke-test") {
             eprintln!("{e}");
         } else {
             rfd::MessageDialog::new()

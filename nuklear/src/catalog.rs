@@ -185,6 +185,10 @@ pub struct Catalog {
     pub default_player: Option<usize>,
     pub engine: String,
     pub imported: Option<String>,
+    pub sources: Vec<score_explorer::sources::GameSource>,
+    pub warnings: Vec<String>,
+    pub counts: [usize; 4],
+    pub calculator: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -388,6 +392,15 @@ impl Catalog {
             players,
             engine: lib.engine,
             imported: lib.imported_at,
+            sources: lib.game_sources,
+            warnings: lib.warnings,
+            counts: [
+                lib.stable_scores,
+                lib.lazer_scores,
+                lib.native_lazer_scores,
+                lib.merged_duplicates,
+            ],
+            calculator: lib.calculator,
         }
     }
 }

@@ -374,17 +374,7 @@ pub(crate) fn export_into(c: &Connection, id: &str, directory: &Path) -> Result<
     .ok_or("A matching local replay is no longer available. Check your game folders and rescan.")?;
     save_into(c, directory, &rows, &bytes)
 }
-pub(crate) fn save(
-    path: &Path,
-    id: &str,
-    directory: &Path,
-    bytes: &[u8],
-) -> Result<PathBuf, String> {
-    let c = library::db(path)?;
-    save_into(&c, directory, &records(&c, id)?, bytes)
-}
-
-fn save_into(
+pub(crate) fn save_into(
     c: &Connection,
     directory: &Path,
     rows: &[Score],
@@ -505,6 +495,16 @@ pub(crate) mod tests {
             c.execute("INSERT INTO score_links VALUES(?1,?2)", params![b.id, a.id])
                 .unwrap();
         }
+        let before = fs::read(&path).unwrap();
+        assert!(availability_read_only(&path, &a.id).unwrap());
+        let native = export_read_only(&path, &a.id, &output).unwrap();
+        assert_eq!(fs::read(&native).unwrap(), stable_bytes);
+        assert!(export_read_only(&path, &a.id, &lazer.join("files")).is_err());
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "native replay actions do not mutate the saved library"
+        );
         assert_eq!(
             availability(&path, &[a.id.clone(), b.id.clone()], None)
                 .unwrap()
@@ -563,6 +563,26 @@ pub(crate) mod tests {
             "another lazer install remains usable"
         );
         fs::remove_file(other_replay).unwrap();
+
+        // Cached downloads can be copied with no connection and no source writes.
+        let api_cache = root.join("native-api.sqlite");
+        {
+            let c = library::db(&api_cache).unwrap();
+            crate::online_replays::schema(&c).unwrap();
+            c.execute(
+                "INSERT INTO online_replay_exports VALUES(?1,?2)",
+                params![a.id, native.to_string_lossy()],
+            )
+            .unwrap();
+        }
+        assert!(crate::online_replays::has_cached_replay(&path, &api_cache, &a.id).unwrap());
+        let before = fs::read(&path).unwrap();
+        let cached = crate::online_replays::copy_cached_replay(&path, &api_cache, &a.id, &output)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fs::read(cached).unwrap(), stable_bytes);
+        assert_eq!(fs::read(&path).unwrap(), before);
+
         // Wrong-score files and references outside the source storage are rejected.
         let mut wrong = b.clone();
         wrong.map_hash = "ffffffffffffffffffffffffffffffff".into();

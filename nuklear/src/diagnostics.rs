@@ -195,8 +195,52 @@ pub fn run(win: &mut Window, app: &mut App, dir: &Path) -> Result<(), String> {
     p.size = [1024, 700];
     p.settle()?;
     p.save("compact.png")?;
+    p.click(427, 133)?;
+    if p.app.popup != Popup::Searches {
+        return Err("Saved searches did not open".into());
+    }
+    p.click(418, 206)?;
+    p.type_text("Weekend")?;
+    p.click(794, 206)?;
+    if !p.app.prefs.saved.contains_key("Weekend") {
+        return Err("Saving a search failed".into());
+    }
+    p.save("searches.png")?;
+    p.click(548, 255)?;
+    if p.app.popup != Popup::None {
+        return Err("Loading a search failed".into());
+    }
     p.click(84, 623)?;
     p.save("settings.png")?;
+    for (i, name) in [
+        "sources",
+        "appearance",
+        "replays",
+        "accounts",
+        "beatmaps",
+        "api",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        p.click(280 + (i as i32 + 1) * 112, 145)?;
+        if p.app.settings_tab != i + 1 {
+            return Err(format!("Settings tab {name} failed"));
+        }
+        p.save(&format!("{name}.png"))?;
+    }
+    p.click(505, 146)?;
+    p.click(582, 286)?;
+    if p.app.prefs.theme != "light" {
+        return Err("Theme switch failed".into());
+    }
+    p.save("light.png")?;
+    p.click(838, 286)?;
+    p.click(620, 146)?;
+    p.click(257, 296)?;
+    if !p.app.prefs.reveal {
+        return Err("Replay auto-reveal switch failed".into());
+    }
     p.size = [1350, 840];
     p.settle()?;
     let handles = p.win.handles();
@@ -206,8 +250,109 @@ pub fn run(win: &mut Window, app: &mut App, dir: &Path) -> Result<(), String> {
     }
     let after = p.win.handles();
     if after > handles + 2 {
-        return Err(format!("GDI handles increased from {handles} to {after}"));
+        return Err(format!(
+            "Renderer handles increased from {handles} to {after}"
+        ));
     }
-    std::fs::write(dir.join("summary.txt"),format!("{total} scores, {initial} results, {art} covers, {almost} SS chokes, cards ready in {loaded:?}, GDI handles {handles} -> {after}")).map_err(|e|e.to_string())?;
+    std::fs::write(dir.join("summary.txt"),format!("{total} scores, {initial} results, {art} covers, {almost} SS chokes, cards ready in {loaded:?}, renderer handles {handles} -> {after}")).map_err(|e|e.to_string())?;
+    Ok(())
+}
+
+pub fn smoke(captures: Option<PathBuf>) -> Result<(), String> {
+    let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    crate::tools::isolated(&temp)?;
+    let dir = captures.as_deref().unwrap_or(temp.path());
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let original = temp.path().join("source.sqlite");
+    drop(score_explorer::library::db_for_inspection(&original)?);
+    let stable = temp.path().join("stable");
+    std::fs::create_dir_all(stable.join("Songs")).map_err(|e| e.to_string())?;
+    std::fs::write(
+        stable.join("scores.db"),
+        [20200101_i32.to_le_bytes(), 0_i32.to_le_bytes()].concat(),
+    )
+    .map_err(|e| e.to_string())?;
+    let prefs = temp.path().join("preferences.json");
+    let mut win = Window::open(true)?;
+    let mut app = App::new(original.clone(), Some(prefs.clone()), true);
+    app.analysis.page = Page::Settings;
+    let mut p = Probe {
+        win: &mut win,
+        app: &mut app,
+        dir,
+        size: [1024, 700],
+    };
+    p.settle()?;
+    p.click(895, 223)?;
+    if !p.app.prefs.native || !p.app.tools.ready() {
+        return Err(format!("Library copy failed: {:?}", p.app.tools.message()));
+    }
+    p.click(395, 148)?;
+    p.click(310, 473)?;
+    p.click(328, 309)?;
+    p.type_text(&stable.display().to_string())?;
+    p.click(308, 447)?;
+    let db = || score_explorer::library::db_for_inspection(&p.app.path);
+    if score_explorer::sources::list(&db()?)?.len() != 1 {
+        return Err(format!("Folder setup failed: {:?}", p.app.tools.message()));
+    }
+    p.click(586, 472)?;
+    if !p
+        .app
+        .tools
+        .message()
+        .is_some_and(|n| n.starts_with("Finished checking"))
+    {
+        return Err(format!("Rescan failed: {:?}", p.app.tools.message()));
+    }
+    p.save("source-actions.png")?;
+    p.click(725, 150)?;
+    p.click(296, 306)?;
+    p.type_text("42")?;
+    p.click(688, 306)?;
+    p.type_text("Current Player")?;
+    p.click(311, 378)?;
+    p.type_text("Earlier Player")?;
+    p.click(358, 428)?;
+    let db = score_explorer::library::db_for_inspection(&p.app.path)?;
+    if score_explorer::players::manual_links(&db)?.len() != 1 {
+        return Err(format!("Link failed: {:?}", p.app.tools.message()));
+    }
+    p.save("account-links.png")?;
+    p.click(898, 430)?;
+    if !score_explorer::players::manual_links(&db)?.is_empty() {
+        return Err("Undo failed".into());
+    }
+    p.click(829, 145)?;
+    p.save("recovery.png")?;
+    p.click(946, 145)?;
+    p.save("api-setup.png")?;
+    p.click(500, 145)?;
+    for (i, palette) in crate::theme::THEMES.iter().enumerate() {
+        p.click(304 + (i as i32 % 3) * 242, 285 + (i as i32 / 3) * 56)?;
+        p.app.save();
+        if p.app.prefs.theme != palette.id || Settings::load(&prefs)?.theme != palette.id {
+            return Err(format!("Theme {} did not round trip", palette.label));
+        }
+        p.save(&format!("theme-{}.png", palette.id))?;
+    }
+    p.click(553, 345)?;
+    if p.app.prefs.theme != "nord" {
+        return Err("Theme switch failed".into());
+    }
+    p.save("nord.png")?;
+    p.click(620, 144)?;
+    p.click(257, 296)?;
+    p.app.save();
+    let saved = Settings::load(&prefs)?;
+    if !saved.reveal || saved.theme != "nord" || !saved.native {
+        return Err("Preferences did not persist".into());
+    }
+    let source =
+        rusqlite::Connection::open_with_flags(original, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| e.to_string())?;
+    if !score_explorer::sources::list(&source)?.is_empty() {
+        return Err("Original library changed".into());
+    }
     Ok(())
 }

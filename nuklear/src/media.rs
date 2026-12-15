@@ -115,11 +115,13 @@ pub struct Song {
 }
 pub enum Done {
     Song(Song),
-    Export(Box<str>, PathBuf),
+    Export(Box<str>, PathBuf, String),
+    Message(String),
 }
 #[derive(Default)]
 pub struct Media {
     pub playing: Option<Song>,
+    pub actions: score_explorer::replay_actions::ReplayActions,
     pub last_file: Option<(Box<str>, PathBuf)>,
     pub job: Option<mpsc::Receiver<Result<Done, String>>>,
 }
@@ -181,8 +183,8 @@ impl Media {
                 self.playing = Some(song);
                 None
             }
-            Ok(Ok(Done::Export(id, file))) => {
-                let msg = format!("Saved {}", file.display());
+            Ok(Ok(Done::Message(text))) => Some(text),
+            Ok(Ok(Done::Export(id, file, msg))) => {
                 self.last_file = Some((id, file));
                 Some(msg)
             }
@@ -192,23 +194,43 @@ impl Media {
     }
 }
 
-pub fn reveal(path: &Path) -> Result<(), String> {
-    let dir = path.parent().ok_or("Missing export folder")?;
-    if !path.is_file() {
-        return open::that_detached(dir).map_err(|e| e.to_string());
+use score_explorer::replay_actions::{Destination, Launchers, ReplayActions};
+pub fn open_replay(
+    actions: &ReplayActions,
+    settings: &Launchers,
+    target: Destination,
+    file: &Path,
+) -> Result<(), String> {
+    if actions.open_with(settings, target, file)? {
+        return Ok(());
     }
-    let Some(windows) = std::env::var_os("SystemRoot") else {
-        return Err("Windows folder not found.".into());
-    };
-    let mut command = std::process::Command::new(PathBuf::from(windows).join("explorer.exe"));
-    command.arg("/select,").arg(path);
-    match command.spawn() {
-        Ok(mut process) => {
-            thread::spawn(move || {
-                let _ = process.wait();
-            });
-            Ok(())
-        }
-        Err(_) => open::that_detached(dir).map_err(|e| e.to_string()),
-    }
+    #[cfg(windows)]
+    let result = actions.open_associated(file);
+    #[cfg(not(windows))]
+    let result = open::that(actions.exported_path(file)?).map_err(|err| err.to_string());
+    result.map_err(|error| format!("Could not open this replay. Set a system .osr association or choose an osu! launcher in Settings. {error}"))
+}
+
+pub fn reveal(actions: &ReplayActions, file: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let result = actions.reveal_export(file);
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(actions.exported_path(file)?)
+        .status()
+        .map_err(|error| error.to_string())
+        .and_then(|status| {
+            if status.success() {
+                Ok(())
+            } else {
+                Err("Could not reveal the file".into())
+            }
+        });
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let result = actions.exported_path(file).and_then(|path| {
+        let folder = path.parent().ok_or("Missing replay folder")?;
+        open::that(folder).map_err(|err| err.to_string())
+    });
+    result.map_err(|error| format!("Could not open the replay folder: {error}"))
 }

@@ -85,17 +85,28 @@ impl App {
             u.note(r(x + 43, y, w - 56, 51), &info);
             y += 63;
         }
+        if u.button(r(x + 148, y, 128, 30), "Saved searches", false) {
+            self.choose(Popup::Searches);
+        }
+        if u.button(
+            r(x + 284, y, 105, 30),
+            &if self.marked.is_empty() {
+                "Share".to_string()
+            } else {
+                format!("Share ({})", self.marked.len())
+            },
+            false,
+        ) {
+            self.choose(Popup::Share);
+        }
         let s = if p == Preset::All {
             "scores".into()
         } else {
             p.name().to_lowercase()
         };
-        u.label(
-            r(x, y, w / 2, 28),
-            &format!("{} {s}", count(self.rows.len())),
-        );
+        u.label(r(x, y, 145, 28), &format!("{} {s}", count(self.rows.len())));
         u.text(
-            r(x + w / 2, y, w / 2, 28),
+            r(x + 405, y, w - 405, 28),
             1,
             2,
             MUTED,
@@ -182,6 +193,7 @@ impl App {
     }
     pub(super) fn scores(&mut self, u: &mut Ui, d: &Catalog, x: i32, mut y: i32, w: i32) {
         if !self.error.is_empty() || self.rows.is_empty() {
+            self.visible.clear();
             self.art.update(&self.path, d, &[]);
             u.text(
                 r(x, y, w, 55),
@@ -256,9 +268,12 @@ impl App {
                 self.detail(d, self.rows[current]);
             }
         }
-        let start = (self.scroll / step * cols) as usize;
+        let start = ((self.scroll / step * cols) as usize).min(n);
         let visible = ((u.i.h - y + self.scroll % step).max(1) + step - 1) / step;
         let end = n.min(start + (visible * cols) as usize);
+        self.visible.clear();
+        self.visible.extend_from_slice(&self.rows[start..end]);
+        self.tools.prioritize(d, &self.rows[start..end]);
         self.art.update(
             &self.path,
             d,
@@ -276,7 +291,13 @@ impl App {
                 step - if cards { 17 } else { 1 },
             );
             let over = u.i.y >= y && u.hover(b);
-            let selected = self.selected == Some(k);
+            let selected = self.selected == Some(k) || self.marked.contains(&i);
+            if over && u.i.ctrl != 0 && u.click(b) {
+                if !self.marked.insert(i) {
+                    self.marked.remove(&i);
+                }
+                self.copied = 0;
+            }
             if cards {
                 self.card(u, d, i, b, over, selected);
             } else {
@@ -339,10 +360,10 @@ impl App {
             r(x + w - width - 16, y + 15, width, 22),
             1,
             1,
-            TEXT,
+            0xffffff,
             &p.mods,
         );
-        u.text(r(x + 17, y + 81, w - 31, 21), 1, 0, TEXT, artist);
+        u.text(r(x + 17, y + 81, w - 31, 21), 1, 0, 0xffffff, artist);
         u.text(
             r(x + 17, y + 101, w - 31, 25),
             if song.chars().count() as i32 * 8 > w - 38 {
@@ -351,10 +372,16 @@ impl App {
                 5
             },
             0,
-            TEXT,
+            0xffffff,
             song,
         );
-        u.text(r(x + 17, y + 127, w - 31, 19), 1, 0, TEXT, &s.difficulty);
+        u.text(
+            r(x + 17, y + 127, w - 31, 19),
+            1,
+            0,
+            0xffffff,
+            &s.difficulty,
+        );
         let result = if p.fc {
             "FC".into()
         } else if p.misses > 0 {

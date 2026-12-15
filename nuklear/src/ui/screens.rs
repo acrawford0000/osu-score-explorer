@@ -9,7 +9,7 @@ fn misses(n: u32) -> String {
 }
 
 impl App {
-    fn heading(&self, u: &Ui, x: i32, w: i32, small: &str, title: &str, info: &str) {
+    pub(super) fn heading(&self, u: &Ui, x: i32, w: i32, small: &str, title: &str, info: &str) {
         u.text(r(x, 8, w, 22), 0, 0, PINK, small);
         u.text(r(x, 34, w, 52), 9, 0, TEXT, title);
         u.note(r(x, 88, w, 26), info);
@@ -134,12 +134,32 @@ impl App {
                 count(self.rows.len())
             ),
         );
-        u.text(r(x + w - 288, y + 30, 260, 25), 1, 2, PINK, &d.engine);
+        u.text(r(x + w - 288, y + 47, 260, 25), 1, 2, PINK, &d.engine);
         if !self.error.is_empty() {
             u.label(r(x + 25, y + 100, w - 48, 42), &self.error);
             return;
         }
         let points = &self.report.points;
+        if !points.is_empty() && u.button(r(x + w - 123, y + 13, 105, 29), "Copy table", false) {
+            use std::fmt::Write;
+            let mut out = format!(
+                "Period\t{}\tIncluded\tUnavailable\n",
+                metric(self.analysis.metric)
+            );
+            for p in points {
+                let _ = writeln!(
+                    out,
+                    "{}\t{}\t{}\t{}",
+                    p.label,
+                    p.mean.map_or_else(String::new, |n| format!("{n:.4}")),
+                    p.count,
+                    p.missing
+                );
+            }
+            self.notice = u
+                .copy(&out)
+                .map_or_else(|e| e, |_| "Progression copied.".into());
+        }
         if points.is_empty() {
             u.label(
                 r(x + 30, y + 95, w - 60, 32),
@@ -581,89 +601,6 @@ impl App {
             self.detail(d, i);
         }
     }
-    pub(super) fn settings(&mut self, u: &mut Ui, d: &Catalog, x: i32, w: i32) {
-        self.heading(u,x,w,"Y O U R   W O R K S P A C E","Library & settings.","Browse the saved Score Explorer index without changing your original scores or osu! files.");
-        let w = w.min(1060);
-        u.rect(r(x, 133, w, 188), 10, PANEL, EDGE);
-        u.text(r(x + 22, 148, w - 45, 31), 6, 0, TEXT, "Score library");
-        u.note(r(x + 22, 182, w - 43, 26), &self.path.display().to_string());
-        u.note(
-            r(x + 22, 211, w - 44, 24),
-            &format!(
-                "{} scores    ·    {} maps    ·    {} players    ·    Last import {}",
-                count(d.plays.len()),
-                count(d.songs.len()),
-                d.players.len(),
-                d.imported.as_deref().map_or("unknown", day)
-            ),
-        );
-        if u.button(r(x + 22, 254, 158, 40), "Reload library   F5", false) {
-            self.reload();
-        }
-        if u.button(r(x + 193, 254, 192, 40), "Open another library", false) {
-            self.open_library();
-        }
-        u.rect(r(x, 339, w, 258), 10, PANEL, EDGE);
-        u.text(
-            r(x + 22, 353, w - 44, 31),
-            6,
-            0,
-            TEXT,
-            "Appearance & playback",
-        );
-        u.check(
-            r(x + 22, 390, 343, 33),
-            &mut self.prefs.romanized,
-            "Romanize Japanese titles and artist names",
-        );
-        u.check(
-            r(x + 373, 390, 265, 33),
-            &mut self.prefs.cards,
-            "Show score cards with artwork",
-        );
-        u.label(r(x + 22, 435, 120, 34), "Music volume");
-        for (i, text) in ["−", "+"].iter().enumerate() {
-            if u.button(r(x + 147 + i as i32 * 121, 435, 36, 34), text, false) {
-                self.prefs.volume =
-                    (self.prefs.volume + if i == 0 { -0.05 } else { 0.05 }).clamp(0., 1.);
-                if let Some(s) = &self.media.playing {
-                    s.player.set_volume(self.prefs.volume);
-                }
-            }
-        }
-        u.text(
-            r(x + 184, 435, 82, 34),
-            4,
-            1,
-            TEXT,
-            &format!("{:.0}%", self.prefs.volume * 100.),
-        );
-        u.label(r(x + 22, 490, w - 44, 22), "Replay exports");
-        u.note(
-            r(x + 22, 527, w - 285, 28),
-            &self.prefs.export.as_ref().map_or_else(
-                || "Ask on the first export".into(),
-                |p| p.display().to_string(),
-            ),
-        );
-        if u.button(r(x + w - 244, 523, 131, 36), "Choose folder", false)
-            && !self.diagnostic
-            && let Some(p) = rfd::FileDialog::new().pick_folder()
-        {
-            self.prefs.export = Some(p);
-        }
-        if u.link(r(x + w - 100, 523, 80, 36), "Clear") {
-            self.prefs.export = None;
-        }
-        u.note(
-            r(x, 605, w, 28),
-            if self.store.is_some() {
-                "Native preferences and retry lists are saved separately from the installed app."
-            } else {
-                "This library is open for this session only."
-            },
-        );
-    }
     pub(super) fn details(&mut self, u: &mut Ui, d: &Catalog, side: i32) {
         let p = &d.plays[self.detail];
         let song = &d.songs[p.song];
@@ -741,11 +678,39 @@ impl App {
             && *id == p.id
             && u.link(r(x + 463, y + 240, 140, 38), "Show in folder")
             && !self.diagnostic
-            && let Err(e) = crate::media::reveal(file)
+            && let Err(e) = media::reveal(&self.media.actions, file)
         {
             self.notice = e;
         }
-        u.text(r(x + 24, y + 298, 270, 31), 6, 0, TEXT, "Attempt history");
+        let available = self
+            .online
+            .checks
+            .get(p.id.as_ref())
+            .is_some_and(|v| v.state == "available");
+        if u.button(r(x + w - 131, y + 240, 108, 38), "Open in osu!", false) {
+            self.replay(d, self.detail, true, available);
+        }
+        if self.online.state.connected {
+            if available {
+                if u.link(r(x + 22, y + 278, 112, 25), "Save online") {
+                    self.replay(d, self.detail, false, true);
+                }
+            } else if u.link(r(x + 22, y + 278, 112, 25), "Check online") {
+                self.online.check(&self.path, &p.id);
+                self.notice.clear();
+            }
+        }
+        let info = if self.media.job.is_some() {
+            "Working…"
+        } else if !self.notice.is_empty() {
+            &self.notice
+        } else if let Some(status) = self.online.checks.get(p.id.as_ref()) {
+            &status.message
+        } else {
+            &self.online.message
+        };
+        u.note(r(x + 143, y + 278, w - 160, 25), info);
+        u.text(r(x + 24, y + 305, 270, 31), 6, 0, TEXT, "Attempt history");
         if u.check(
             r(x + w - 259, y + 298, 235, 32),
             &mut self.any_mods,

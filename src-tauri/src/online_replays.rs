@@ -175,8 +175,8 @@ impl Service {
     pub fn connect(&self, credentials: Credentials) -> Result<(), String> {
         self.connect_committing(credentials, |_| Ok(()))
     }
-    #[cfg(any(feature = "desktop", test))]
-    pub(crate) fn credentials(&self) -> Result<Option<Credentials>, String> {
+    /// Credentials for authenticated beatmap lookups using this connection.
+    pub fn credentials(&self) -> Result<Option<Credentials>, String> {
         Ok(self
             .auth
             .lock()
@@ -323,11 +323,22 @@ impl Service {
             .map(|t| t.saturating_duration_since(Instant::now()).as_secs() + 1)
     }
     pub fn check(&self, path: &Path, id: &str) -> Result<Status, String> {
-        let _guard = self.checks.lock().map_err(|e| e.to_string())?;
         let c = library::db(path)?;
-        schema(&c)?;
+        self.check_records(&c, id, &replays::records(&c, id)?)
+    }
+
+    /// Resolve a score from a read-only library, using a separate cache for API results.
+    pub fn check_read_only(&self, path: &Path, cache: &Path, id: &str) -> Result<Status, String> {
+        let c = replays::open_read_only(path)?;
         let rows = replays::records(&c, id)?;
-        let choices = candidates(&rows);
+        drop(c);
+        self.check_records(&library::db(cache)?, id, &rows)
+    }
+
+    fn check_records(&self, c: &Connection, id: &str, rows: &[Score]) -> Result<Status, String> {
+        let _guard = self.checks.lock().map_err(|e| e.to_string())?;
+        schema(c)?;
+        let choices = candidates(rows);
         if choices.is_empty() {
             return Ok(Status::new(
                 id,
@@ -337,11 +348,11 @@ impl Service {
         }
         let mut mismatched = false;
         for choice in choices {
-            if cached_mismatch(&c, &choice)? {
+            if cached_mismatch(c, &choice)? {
                 mismatched = true;
                 continue;
             }
-            if let Some(available) = cached(&c, &choice) {
+            if let Some(available) = cached(c, &choice) {
                 if available {
                     return Ok(Status::new(id, "available", "Online replay available"));
                 }
@@ -359,7 +370,7 @@ impl Service {
             let r = self.get(&choice.key, false)?;
             match r.status().as_u16() {
                 404 => {
-                    remember(&c, &choice, false)?;
+                    remember(c, &choice, false)?;
                     continue;
                 }
                 429 => {
@@ -386,14 +397,14 @@ impl Service {
             let value: serde_json::Value = serde_json::from_slice(&limited(r, 2 * 1024 * 1024)?)
                 .map_err(|_| "osu! returned an invalid score response")?;
             if !metadata_matches(&value, &choice) {
-                remember_mismatch(&c, &choice)?;
+                remember_mismatch(c, &choice)?;
                 mismatched = true;
                 continue;
             }
             let available = value["has_replay"]
                 .as_bool()
                 .ok_or("osu! did not report replay availability")?;
-            remember(&c, &choice, available)?;
+            remember(c, &choice, available)?;
             if available {
                 return Ok(Status::new(id, "available", "Online replay available"));
             }
@@ -413,19 +424,49 @@ impl Service {
     }
     pub fn export(&self, path: &Path, id: &str, directory: &Path) -> Result<PathBuf, String> {
         let c = library::db(path)?;
-        schema(&c)?;
-        replays::destination(&c, directory)?;
         if let Ok(file) = replays::export(path, id, directory) {
             return Ok(file);
         }
-        let rows = replays::records(&c, id)?;
+        self.export_records(&c, &c, id, directory)
+    }
+
+    /// Download a verified recording while leaving the source library read-only.
+    pub fn export_read_only(
+        &self,
+        path: &Path,
+        cache: &Path,
+        id: &str,
+        directory: &Path,
+    ) -> Result<PathBuf, String> {
+        let source = replays::open_read_only(path)?;
+        if let Ok(file) = replays::export_into(&source, id, directory) {
+            return Ok(file);
+        }
+        let cache = library::db(cache)?;
+        let rows = replays::records(&source, id)?;
+        if let Some(bytes) = saved_bytes_for_records(&cache, id, &rows)? {
+            return replays::save_into(&source, directory, &rows, &bytes);
+        }
+        self.export_records(&cache, &source, id, directory)
+    }
+
+    fn export_records(
+        &self,
+        c: &Connection,
+        source: &Connection,
+        id: &str,
+        directory: &Path,
+    ) -> Result<PathBuf, String> {
+        schema(c)?;
+        replays::destination(source, directory)?;
+        let rows = replays::records(source, id)?;
         for choice in candidates(&rows) {
-            if cached_mismatch(&c, &choice)? || cached(&c, &choice) == Some(false) {
+            if cached_mismatch(c, &choice)? || cached(c, &choice) == Some(false) {
                 continue;
             }
             let r = self.get(&choice.key, true)?;
             if r.status().as_u16() == 404 {
-                remember(&c, &choice, false)?;
+                remember(c, &choice, false)?;
                 continue;
             }
             if !r.status().is_success() {
@@ -436,13 +477,13 @@ impl Service {
             }
             let bytes = limited(r, MAX_REPLAY)?;
             verify(&bytes, &rows)?;
-            let file = replays::save(path, id, directory, &bytes)?;
+            let file = replays::save_into(source, directory, &rows, &bytes)?;
             c.execute(
                 "INSERT OR REPLACE INTO online_replay_exports VALUES(?1,?2)",
                 params![id, file.to_string_lossy()],
             )
             .map_err(|e| e.to_string())?;
-            remember(&c, &choice, true)?;
+            remember(c, &choice, true)?;
             return Ok(file);
         }
         Err("The online replay is no longer available".into())
@@ -509,32 +550,82 @@ pub(crate) fn saved_bytes(
     id: &str,
     rows: &[Score],
 ) -> Result<Option<Vec<u8>>, String> {
-    if c.is_readonly("main").map_err(|e| e.to_string())? {
-        if !c
-            .table_exists(None, "online_replay_exports")
-            .map_err(|e| e.to_string())?
-        {
-            return Ok(None);
-        }
-    } else {
-        schema(c)?;
+    saved_bytes_for_records(c, id, rows)
+}
+
+fn saved_bytes_for_records(
+    c: &Connection,
+    id: &str,
+    rows: &[Score],
+) -> Result<Option<Vec<u8>>, String> {
+    let exists = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='online_replay_exports')",
+        [],
+        |r| r.get::<_, bool>(0),
+    ).map_err(|e| e.to_string())?;
+    if !exists {
+        return Ok(None);
     }
-    let mut q=c.prepare("SELECT path FROM online_replay_exports WHERE id=?1 OR id IN (SELECT alias_id FROM score_links WHERE canonical_id=?1)").map_err(|e|e.to_string())?;
-    for file in q
-        .query_map([id], |r| r.get::<_, String>(0))
-        .map_err(|e| e.to_string())?
-        .flatten()
-    {
-        let p = Path::new(&file);
-        if p.is_absolute()
-            && std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= MAX_REPLAY)
-            && let Ok(bytes) = std::fs::read(p)
-            && verify(&bytes, rows).is_ok()
+    let mut q = c
+        .prepare_cached("SELECT path FROM online_replay_exports WHERE id=?1")
+        .map_err(|e| e.to_string())?;
+    for candidate_id in std::iter::once(id).chain(
+        rows.iter()
+            .map(|score| score.id.as_str())
+            .filter(|candidate| *candidate != id),
+    ) {
+        for file in q
+            .query_map([candidate_id], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .flatten()
         {
-            return Ok(Some(bytes));
+            let p = Path::new(&file);
+            if p.is_absolute()
+                && std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= MAX_REPLAY)
+                && let Ok(bytes) = std::fs::read(p)
+                && verify(&bytes, rows).is_ok()
+            {
+                return Ok(Some(bytes));
+            }
         }
     }
     Ok(None)
+}
+
+/// A previous online download can be exported even while the native app is offline.
+pub fn copy_cached_replay(
+    path: &Path,
+    cache: &Path,
+    id: &str,
+    directory: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let source = replays::open_read_only(path)?;
+    let rows = replays::records(&source, id)?;
+    let cache = replays::open_read_only(cache)?;
+    saved_bytes_for_records(&cache, id, &rows)?
+        .map(|bytes| replays::save_into(&source, directory, &rows, &bytes))
+        .transpose()
+}
+
+pub fn has_cached_replay(path: &Path, cache: &Path, id: &str) -> Result<bool, String> {
+    let source = replays::open_read_only(path)?;
+    let rows = replays::records(&source, id)?;
+    let cache = replays::open_read_only(cache)?;
+    Ok(saved_bytes_for_records(&cache, id, &rows)?.is_some())
+}
+
+pub fn preferred_score_url(path: &Path, id: &str) -> Result<String, String> {
+    let c = replays::open_read_only(path)?;
+    let rows = replays::records(&c, id)?;
+    let choices = candidates(&rows);
+    let choice = choices
+        .iter()
+        .find(|item| item.key.matches('/').count() == 1)
+        .or_else(|| choices.first())
+        .ok_or("This score has no online score ID")?;
+    let legacy = choice.key.matches('/').count() != 1;
+    let id = choice.key.rsplit('/').next().ok_or("Missing score ID")?;
+    crate::links::score_url(id, choice.score.mode, legacy)
 }
 #[cfg(test)]
 #[path = "online_replays_tests.rs"]

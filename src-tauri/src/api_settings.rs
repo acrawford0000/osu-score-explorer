@@ -82,7 +82,10 @@ fn crypt(_bytes: &[u8], _protect: bool) -> Result<Vec<u8>, String> {
     Err("Secure API persistence currently requires Windows".into())
 }
 fn load(path: &Path) -> Result<Option<Saved>, String> {
-    let c = library::db(path)?;
+    read_saved(&library::db(path)?)
+}
+
+fn read_saved(c: &rusqlite::Connection) -> Result<Option<Saved>, String> {
     let data: Option<String> = c
         .query_row("SELECT data FROM metadata WHERE key=?1", [KEY], |r| {
             r.get(0)
@@ -102,11 +105,15 @@ fn load(path: &Path) -> Result<Option<Saved>, String> {
     plain.fill(0);
     saved.map(Some)
 }
-fn store(path: &Path, saved: &Saved) -> Result<(), String> {
+fn encode(saved: &Saved) -> Result<String, String> {
     let mut plain = serde_json::to_vec(saved).map_err(|e| e.to_string())?;
     let encrypted = crypt(&plain, true);
     plain.fill(0);
-    let encrypted = STANDARD.encode(encrypted?);
+    Ok(STANDARD.encode(encrypted?))
+}
+
+fn store(path: &Path, saved: &Saved) -> Result<(), String> {
+    let encrypted = encode(saved)?;
     library::db(path)?
         .execute(
             "INSERT OR REPLACE INTO metadata VALUES(?1,?2)",
@@ -115,6 +122,32 @@ fn store(path: &Path, saved: &Saved) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     Ok(())
 }
+/// Explicit, same-user migration only. The original database stays read-only,
+/// and the new app must be connected manually before it can use the service.
+pub fn import_connection(source: &Path, destination: &Path) -> Result<State, String> {
+    let c =
+        rusqlite::Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_| "Could not read the installed Score Explorer library.")?;
+    let mut saved = read_saved(&c)?.ok_or("No saved connection found in the installed app.")?;
+    saved.auto_connect = false;
+    let encrypted = encode(&saved)?;
+    let added = library::db(destination)?
+        .execute(
+            "INSERT OR IGNORE INTO metadata(key,data) VALUES(?1,?2)",
+            params![KEY, encrypted],
+        )
+        .map_err(|e| e.to_string())?;
+    if added == 0 {
+        return Err("A connection is already saved here. It was left unchanged.".into());
+    }
+    Ok(State {
+        saved: true,
+        client_id: saved.credentials.client_id,
+        message: "Connection copied. Choose Connect osu! API to go online.".into(),
+        ..State::default()
+    })
+}
+
 pub fn connect(
     path: &Path,
     service: &Service,
@@ -240,6 +273,29 @@ mod tests {
         assert!(state.saved);
         assert!(!state.connected);
         assert_eq!(state.client_id, "12345");
+        let mut original = load(&path).unwrap().unwrap();
+        original.auto_connect = true;
+        store(&path, &original).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let dest = root.join("native-api.sqlite");
+        let imported = import_connection(&path, &dest).unwrap();
+        assert!(imported.saved && !imported.connected);
+        assert_eq!(imported.client_id, "12345");
+        assert_eq!(before, std::fs::read(&path).unwrap());
+        let copy = load(&dest).unwrap().unwrap();
+        assert!(!copy.auto_connect);
+        assert_eq!(
+            copy.credentials.client_secret,
+            original.credentials.client_secret
+        );
+        assert!(
+            !std::fs::read(&dest)
+                .unwrap()
+                .windows(11)
+                .any(|w| w == b"test-secret")
+        );
+        assert!(import_connection(&path, &dest).is_err());
+        assert!(load(&path).unwrap().unwrap().auto_connect);
         assert!(disconnect(&path, &next_version).unwrap().saved);
         assert!(load(&path).unwrap().is_some());
         assert!(!forget(&path, &next_version).unwrap().saved);

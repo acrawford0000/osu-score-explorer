@@ -47,7 +47,64 @@ pub fn read(library: &Path) -> Result<Settings, String> {
         .get("sx-replay-folder")
         .and_then(|s| serde_json::from_str::<PathBuf>(s).ok())
         .filter(|p| p.is_absolute());
+    import_extras(&mut prefs, &values);
     Ok(prefs)
+}
+fn import_extras(prefs: &mut Settings, values: &storage::Values) {
+    if let Some(raw) = values.get("sx-searches")
+        && let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(raw)
+    {
+        for item in rows {
+            if let Some(name) = item["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                && let Some(pair) = filters::parse(item["filters"].clone())
+            {
+                prefs.saved.entry(name.to_owned()).or_insert(pair);
+            }
+        }
+    }
+    if let Some(raw) = values.get("sx-download-songs")
+        && let Ok(path) = serde_json::from_str::<String>(raw)
+    {
+        prefs.recovery = path;
+    }
+    if let Some(v) = values.get("sx-metric") {
+        prefs.metric = match v.trim_matches('"') {
+            "accuracy" => crate::query::Sort::Accuracy,
+            "pp" => crate::query::Sort::Pp,
+            _ => crate::query::Sort::Stars,
+        };
+    }
+    prefs.theme = crate::theme::get(values.get("sx-theme").map_or("bento", String::as_str))
+        .id
+        .into();
+    prefs.reveal = values
+        .get("sx-replay-auto-reveal")
+        .is_some_and(|v| v == "true");
+    prefs.lookup = values.get("sx-online-replays").is_none_or(|v| v != "false");
+}
+pub fn upgrade(prefs: &mut Settings, library: &Path) -> Result<(), String> {
+    if prefs.settings_version >= 1 {
+        return Ok(());
+    }
+    if let Some(root) = library.parent() {
+        let profile = root.join("EBWebView/Default/Local Storage/leveldb");
+        if profile.is_dir() {
+            import_extras(prefs, &storage::read(&profile)?);
+        }
+    }
+    if library.is_file() {
+        let db = rusqlite::Connection::open_with_flags(
+            library,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|e| e.to_string())?;
+        prefs.launchers = score_explorer::replay_actions::read_settings(&db)?;
+    }
+    prefs.settings_version = 1;
+    Ok(())
 }
 
 #[cfg(test)]

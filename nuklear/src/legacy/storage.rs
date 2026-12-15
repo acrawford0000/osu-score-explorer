@@ -23,6 +23,12 @@ const ALLOWED: &[&str] = &[
     "sx-retry-lists-v1",
     "sx-replay-folder",
     "sx-volume",
+    "sx-theme",
+    "sx-replay-auto-reveal",
+    "sx-online-replays",
+    "sx-searches",
+    "sx-metric",
+    "sx-download-songs",
 ];
 
 fn options() -> Options {

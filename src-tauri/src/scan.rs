@@ -17,7 +17,7 @@ const PENDING: &str = "pending_import_v1";
 
 #[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-enum Phase {
+pub enum Phase {
     #[default]
     Idle,
     Running,
@@ -37,13 +37,13 @@ pub enum Action {
 #[derive(Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
-    phase: Phase,
-    folder: usize,
-    folders: usize,
-    stage: String,
-    processed: usize,
-    total: usize,
-    workers: usize,
+    pub phase: Phase,
+    pub folder: usize,
+    pub folders: usize,
+    pub stage: String,
+    pub processed: usize,
+    pub total: usize,
+    pub workers: usize,
 }
 
 #[derive(Default)]
@@ -87,6 +87,12 @@ impl Stats {
 #[serde(rename_all = "camelCase")]
 pub struct Outcome {
     pub library: Library,
+    pub completed: usize,
+    pub errors: Vec<String>,
+    pub cancelled: bool,
+}
+
+pub struct Summary {
     pub completed: usize,
     pub errors: Vec<String>,
     pub cancelled: bool,
@@ -214,6 +220,45 @@ impl Controller {
         requested: Option<Vec<GameSource>>,
         force: bool,
     ) -> Result<Outcome, String> {
+        let (library, summary) =
+            self.run_with(path, requested, force, |stats, started, warning| {
+                let mut library = stats.project(path, started)?;
+                if let Some(warning) = warning
+                    && !library.warnings.contains(&warning)
+                {
+                    library.warnings.push(warning);
+                }
+                Ok(library)
+            })?;
+        Ok(Outcome {
+            library,
+            completed: summary.completed,
+            errors: summary.errors,
+            cancelled: summary.cancelled,
+        })
+    }
+
+    /// Run the same import without projecting every score into a second library.
+    /// The native browser reloads its compact catalog once after receiving this summary.
+    pub fn run_summary(
+        &self,
+        path: &Path,
+        requested: Option<Vec<GameSource>>,
+        force: bool,
+    ) -> Result<Summary, String> {
+        let (warning, mut summary) =
+            self.run_with(path, requested, force, |_, _, warning| Ok(warning))?;
+        summary.errors.extend(warning);
+        Ok(summary)
+    }
+
+    fn run_with<T>(
+        &self,
+        path: &Path,
+        requested: Option<Vec<GameSource>>,
+        force: bool,
+        project: impl FnOnce(Stats, Instant, Option<String>) -> Result<T, String>,
+    ) -> Result<(T, Summary), String> {
         let c = library::db(path)?;
         let mut pending = if let Some(sources) = requested {
             Pending { sources, force }
@@ -308,20 +353,17 @@ impl Controller {
             if self.checkpoint("Loading scores", 0, 0).is_err() {
                 cancelled = true;
             }
-            let mut library = stats.project(path, started)?;
-            if let Some(warning) = media_warning
-                && !library.warnings.contains(&warning)
-            {
-                library.warnings.push(warning);
-            }
+            let data = project(stats, started, media_warning)?;
             c.execute("DELETE FROM metadata WHERE key=?1", [PENDING])
                 .map_err(|e| e.to_string())?;
-            Ok(Outcome {
-                library,
-                completed,
-                errors,
-                cancelled,
-            })
+            Ok((
+                data,
+                Summary {
+                    completed,
+                    errors,
+                    cancelled,
+                },
+            ))
         })();
         *self.status.lock().map_err(|e| e.to_string())? = Progress::default();
         if result.is_err() {

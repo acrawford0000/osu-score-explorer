@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <math.h>
 #include <string.h>
+#define NK_INPUT_MAX 2048
 #define NK_INCLUDE_FIXED_TYPES
 #define NK_INCLUDE_STANDARD_VARARGS
 #define NK_INCLUDE_DEFAULT_ALLOCATOR
@@ -26,7 +27,7 @@
 #endif
 
 typedef struct { int x,y,w,h; } Box;
-typedef struct { int w,h,x,y,wheel,action,clicked,down; } Input;
+typedef struct { int w,h,x,y,wheel,action,clicked,down,ctrl; } Input;
 typedef struct { struct nk_user_font font; HFONT handle; int align; } Typeface;
 static struct {
     HWND window;
@@ -174,18 +175,40 @@ static void paste(nk_handle data,struct nk_text_edit *edit){
     }
     CloseClipboard();
 }
-static void copy_text(nk_handle data,const char *text,int len) {
-    (void)data;
-    if(g.hidden||len<=0||!OpenClipboard(g.window)) return;
+int sx_copy(const char *text,int len) {
+    if(g.hidden||len<=0||len>INT_MAX/2||!OpenClipboard(g.window)) return 0;
+    int copied=0;
     int n=MultiByteToWideChar(CP_UTF8,0,text,len,NULL,0);
     HGLOBAL h=GlobalAlloc(GMEM_MOVEABLE,(n+1)*sizeof(WCHAR));
     WCHAR *w=h?GlobalLock(h):NULL;
     if(w) {
         MultiByteToWideChar(CP_UTF8,0,text,len,w,n); w[n]=0; GlobalUnlock(h);
-        if(EmptyClipboard()&&SetClipboardData(CF_UNICODETEXT,h)) h=NULL;
+        if(EmptyClipboard()&&SetClipboardData(CF_UNICODETEXT,h)){h=NULL;copied=1;}
     }
     if(h) GlobalFree(h);
-    CloseClipboard();
+    CloseClipboard();return copied;
+}
+static void copy_text(nk_handle data,const char *text,int len){(void)data; sx_copy(text,len);}
+int sx_secret(char *target,int cap) {
+    if(g.hidden||!OpenClipboard(g.window))return 0;
+    HANDLE h=GetClipboardData(CF_UNICODETEXT);
+    const WCHAR *w=h?GlobalLock(h):NULL;
+    int n=0;
+    if(w){
+        size_t bound=min((size_t)cap,GlobalSize(h)/sizeof(WCHAR)),count=wcsnlen(w,bound);
+        if(count>0&&count<bound)n=WideCharToMultiByte(CP_UTF8,0,w,(int)count,target,cap,NULL,NULL);
+        GlobalUnlock(h);
+    }
+    CloseClipboard();return n;
+}
+void sx_style(int bg,int text,int border,int accent){
+    struct nk_style_edit *e=&g.ctx.style.edit;
+    e->normal=e->hover=e->active=nk_style_item_color(color(bg));
+    e->text_normal=e->text_hover=e->text_active=color(text);
+    e->selected_normal=e->selected_hover=color(accent);
+    e->selected_text_normal=e->selected_text_hover=color(bg);
+    e->cursor_normal=e->cursor_hover=color(accent);
+    e->border_color=color(border);
 }
 static void character(unsigned ch) {
     if(ch>=0xd800&&ch<=0xdbff){g.high=ch;return;}
@@ -314,6 +337,7 @@ int sx_begin(Input *input,int timeout,int width,int height) {
     g.frame.x=(int)g.ctx.input.mouse.pos.x;g.frame.y=(int)g.ctx.input.mouse.pos.y;
     g.frame.down=nk_input_is_mouse_down(&g.ctx.input,NK_BUTTON_LEFT);
     g.frame.clicked=nk_input_is_mouse_click_in_rect(&g.ctx.input,NK_BUTTON_LEFT,nk_rect(0,0,(float)g.frame.w,(float)g.frame.h));
+    g.frame.ctrl=!g.hidden && (GetKeyState(VK_CONTROL)&0x8000)!=0;
     *input=g.frame;
     nk_begin(&g.ctx,"Score Explorer",nk_rect(0,0,(float)g.frame.w,(float)g.frame.h),
         NK_WINDOW_NO_SCROLLBAR|NK_WINDOW_BACKGROUND);

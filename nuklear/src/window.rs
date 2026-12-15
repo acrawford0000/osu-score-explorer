@@ -39,6 +39,7 @@ pub struct Input {
     pub action: i32,
     pub clicked: i32,
     pub down: i32,
+    pub ctrl: i32,
 }
 unsafe extern "C" {
     unsafe fn sx_open(hidden: i32) -> i32;
@@ -53,6 +54,9 @@ unsafe extern "C" {
     unsafe fn sx_edit(b: Rect, text: *mut u8, len: *mut i32, cap: i32, focus: i32) -> i32;
     unsafe fn sx_simulate(kind: i32, x: i32, y: i32);
     unsafe fn sx_snapshot(target: *mut u8, len: usize) -> i32;
+    unsafe fn sx_style(surface: i32, text: i32, border: i32, accent: i32);
+    unsafe fn sx_secret(target: *mut u8, cap: i32) -> i32;
+    unsafe fn sx_copy(text: *const u8, len: i32) -> i32;
     safe fn sx_handles() -> u32;
 }
 
@@ -67,7 +71,8 @@ impl Window {
             .map_err(|_| "Only one Nuklear context can be active")?;
         // SAFETY: OPEN serializes creation and the owner cannot move across threads.
         if unsafe { sx_open(hidden.into()) } == 0 {
-            return Err("Could not initialize the Windows renderer".into());
+            OPEN.store(false, Ordering::Release);
+            return Err("Could not initialize the native renderer".into());
         }
         Ok(Self {
             _ui_thread: Default::default(),
@@ -81,6 +86,7 @@ impl Window {
             1 => Ok(Some(Ui {
                 win: self,
                 i,
+                palette: crate::theme::get("bento"),
                 editing: false,
                 redraw: false,
                 blocked: false,
@@ -120,6 +126,7 @@ impl Drop for Window {
 pub struct Ui<'a> {
     win: &'a mut Window,
     pub i: Input,
+    palette: &'static crate::theme::Theme,
     pub editing: bool,
     pub redraw: bool,
     pub blocked: bool,
@@ -132,6 +139,41 @@ impl Drop for Ui<'_> {
     }
 }
 impl Ui<'_> {
+    pub fn theme(&mut self, id: &str) {
+        self.palette = crate::theme::get(id);
+        let c = &self.palette.colors;
+        // SAFETY: UI owns a live context. Parameters are RGB values.
+        unsafe {
+            sx_style(c[1], c[5], c[4], c[8]);
+        }
+    }
+    pub fn paste_secret(&self) -> Result<String, String> {
+        let mut bytes = [0u8; 512];
+        // SAFETY: the buffer is writable for exactly the supplied size.
+        let len = unsafe { sx_secret(bytes.as_mut_ptr(), bytes.len() as i32) };
+        let value = std::str::from_utf8(&bytes[..(len as usize).min(bytes.len())])
+            .unwrap_or("")
+            .trim();
+        if value.is_empty() || value.contains(char::is_whitespace) {
+            return Err("Copy just your Client Secret, then click Paste secret.".into());
+        }
+        Ok(value.into())
+    }
+    pub fn copy(&self, text: &str) -> Result<(), String> {
+        let n = i32::try_from(text.len()).map_err(|_| "Selection is too large")?;
+        // SAFETY: Windows takes a separate copy of the provided UTF-8 bytes.
+        if unsafe { sx_copy(text.as_ptr(), n) } != 0 {
+            Ok(())
+        } else {
+            Err("Could not write to the clipboard.".into())
+        }
+    }
+    pub fn swatch(&self, b: Rect, c: i32) {
+        // SAFETY: active UI frame, by-value color outside the current palette.
+        unsafe {
+            sx_rect(b, 6, c, -1);
+        }
+    }
     pub fn hover(&self, b: Rect) -> bool {
         !self.blocked && b.inside(self.i.x, self.i.y)
     }
@@ -149,11 +191,18 @@ impl Ui<'_> {
             return;
         }
         // SAFETY: value arguments, valid active frame.
-        unsafe { sx_rect(b, radius, fill, border) }
+        unsafe {
+            sx_rect(
+                b,
+                radius,
+                self.palette.color(fill),
+                self.palette.color(border),
+            )
+        }
     }
     pub fn line(&self, a: (i32, i32), b: (i32, i32), color: i32, thickness: i32) {
         // SAFETY: value arguments, valid active frame.
-        unsafe { sx_line(r(a.0, a.1, b.0, b.1), color, thickness) }
+        unsafe { sx_line(r(a.0, a.1, b.0, b.1), self.palette.color(color), thickness) }
     }
     pub fn clip(&self, b: Rect) {
         // SAFETY: value arguments, valid active frame.
@@ -162,7 +211,16 @@ impl Ui<'_> {
     pub fn text(&self, b: Rect, font: i32, align: i32, color: i32, text: &str) {
         let n = text.floor_char_boundary(1536);
         // SAFETY: nk_draw_text copies n UTF-8 bytes synchronously.
-        unsafe { sx_text(b, font, align, color, text.as_ptr(), n as i32) }
+        unsafe {
+            sx_text(
+                b,
+                font,
+                align,
+                self.palette.color(color),
+                text.as_ptr(),
+                n as i32,
+            )
+        }
     }
     pub fn image(&mut self, b: Rect, data: &Arc<[u8]>, w: i32, h: i32) {
         if !(1..=4096).contains(&w)

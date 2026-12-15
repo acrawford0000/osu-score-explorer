@@ -290,8 +290,7 @@ impl Controller {
 
     /// Run only on a blocking thread. A writer admitted before stop() can
     /// still finish its transaction, so wait for publication before scanning.
-    #[cfg(any(feature = "desktop", test))]
-    pub(crate) fn stop_and_wait(&self) {
+    pub fn stop_and_wait(&self) {
         self.stop();
         drop(
             self.idle
