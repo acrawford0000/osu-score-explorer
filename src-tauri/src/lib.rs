@@ -28,7 +28,17 @@ mod desktop {
             atomic::{AtomicBool, Ordering},
         },
     };
-    use tauri::{Manager, State};
+    use tauri::{Manager, State, ipc::Response};
+
+    // Deliver UTF-8 bytes to the WebView so it can transfer ownership to
+    // the query worker without first building a second JS object graph.
+    // Serialization belongs in the same blocking task as database reads.
+    fn library_bytes(value: &impl serde::Serialize) -> Result<Response, String> {
+        serde_json::to_vec(value)
+            .map(Response::new)
+            .map_err(|err| format!("Could not serialize the score library: {err}"))
+    }
+
     struct Store {
         updates: updates::Updates,
         path: PathBuf,
@@ -62,12 +72,12 @@ mod desktop {
     async fn remove_player_account_link(
         id: u64,
         state: State<'_, Store>,
-    ) -> Result<Library, String> {
+    ) -> Result<Response, String> {
         let _work = state.updates.work()?;
         let path = state.path.clone();
         tauri::async_runtime::spawn_blocking(move || {
             crate::players::remove(&library::db(&path)?, id)?;
-            library::load(&path)
+            library_bytes(&library::load(&path)?)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -87,13 +97,13 @@ mod desktop {
     async fn save_player_account(
         account: crate::players::Account,
         state: State<'_, Store>,
-    ) -> Result<Library, String> {
+    ) -> Result<Response, String> {
         let _work = state.updates.work()?;
         let path = state.path.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let c = library::db(&path)?;
             crate::players::save(&c, account)?;
-            library::load(&path)
+            library_bytes(&library::load(&path)?)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -139,7 +149,7 @@ mod desktop {
         sources: Option<Vec<crate::sources::GameSource>>,
         force: bool,
         state: State<'_, Store>,
-    ) -> Result<crate::scan::Outcome, String> {
+    ) -> Result<Response, String> {
         let _work = state.updates.work()?;
         state
             .importing
@@ -170,7 +180,7 @@ mod desktop {
             {
                 calculators.start(path);
             }
-            outcome
+            library_bytes(&outcome?)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -196,7 +206,7 @@ mod desktop {
     async fn select_calculator(
         calculator: String,
         state: State<'_, Store>,
-    ) -> Result<Library, String> {
+    ) -> Result<Response, String> {
         let _work = state.updates.work()?;
         if state.importing.load(Ordering::Acquire) {
             return Err("Wait for the import to finish before switching calculator.".into());
@@ -213,7 +223,7 @@ mod desktop {
                 [selected],
             )
             .map_err(|e| e.to_string())?;
-            library::load(&path)
+            library_bytes(&library::load(&path)?)
         })
         .await
         .map_err(|e| e.to_string())?;
@@ -478,10 +488,10 @@ mod desktop {
         .map_err(|e| e.to_string())?
     }
     #[tauri::command]
-    async fn load_library(state: State<'_, Store>) -> Result<Library, String> {
+    async fn load_library(state: State<'_, Store>) -> Result<Response, String> {
         let _work = state.updates.work()?;
         let path = state.path.clone();
-        tauri::async_runtime::spawn_blocking(move || library::load(&path))
+        tauri::async_runtime::spawn_blocking(move || library_bytes(&library::load(&path)?))
             .await
             .map_err(|e| e.to_string())?
     }

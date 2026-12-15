@@ -1,9 +1,9 @@
 <script lang="ts">
-  import type { Library, PlayerAccount, Score } from './model';
+  import type { PlayerAccount } from './model';
   import {
     accountIdFromInput,
     distinctNames,
-    indexImportedNames,
+    type indexImportedNames,
     listManualLinks,
     previewLink,
     removeManualLink,
@@ -12,15 +12,15 @@
 
   let {
     accounts,
-    scores,
+    namedScores,
     disabled,
     onLibrary,
     onRefresh,
   }: {
     accounts: PlayerAccount[];
-    scores: Score[];
+    namedScores: ReturnType<typeof indexImportedNames>;
     disabled: boolean;
-    onLibrary: (library: Library) => void;
+    onLibrary: (library: ArrayBuffer) => Promise<void>;
     onRefresh: (id: number) => Promise<void> | void;
   } = $props();
 
@@ -57,7 +57,6 @@
         )
       : [],
   );
-  const namedScores = $derived(indexImportedNames(expanded && editing !== null ? scores : []));
   const preview = $derived(editing === null ? [] : previewLink(draft, namedScores, knownAccounts));
   const unlinkedNames = $derived(
     [...namedScores.values()]
@@ -126,7 +125,7 @@
         : next
           ? 'Account link saved.'
           : 'Manual link removed. Imported and profile names may still be grouped.';
-      onLibrary(library);
+      await onLibrary(library);
     } catch (reason) {
       error = String(reason);
     } finally {

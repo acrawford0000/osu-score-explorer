@@ -1,6 +1,6 @@
 # Code signing policy
 
-**Current status** — The Windows 0.11.0 installer and Score Explorer executables have no Windows publisher signature (Authenticode). Windows may display “Unknown publisher.” The project has no approved signing provider yet. Development builds and CI artifacts are for verification only.
+**Current status** — The Windows 0.12.0 installer and Score Explorer executables have no Windows publisher signature (Authenticode). Windows may display “Unknown publisher.” The project has no approved signing provider yet. Development builds and CI artifacts are for verification only.
 
 Download the installer or portable package from [GitHub Releases](https://github.com/acrawford0000/osu-score-explorer/releases/latest). The installed app verifies the update signature and signed version with a public key embedded in the app before it accepts an update. That check applies to updates inside Score Explorer. It does not verify a first download for Windows. The release includes SHA-256 checksums for comparing downloaded bytes.
 

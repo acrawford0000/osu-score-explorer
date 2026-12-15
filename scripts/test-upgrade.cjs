@@ -72,7 +72,13 @@ function native(page, command, args = {}) {
 }
 
 async function verifyLibrary(page, gameSource) {
-  const library = await native(page, 'load_library');
+  const library = await page.evaluate(async () => {
+    const result = await window.__TAURI_INTERNALS__.invoke('load_library');
+    if (result instanceof ArrayBuffer || Array.isArray(result)) {
+      return JSON.parse(new TextDecoder().decode(new Uint8Array(result)));
+    }
+    return result; // 0.11.0 returned an object.
+  });
   assert.equal(library.calculator, 'lazer', 'Selected PP calculator');
   assert.equal(library.importedAt, '2025-01-07T13:47:00Z', 'Last import timestamp');
   assert.deepEqual(
@@ -113,6 +119,7 @@ async function verifyPreferences(page) {
 }
 
 async function seed(page, gameSource) {
+  await page.evaluate(() => localStorage.setItem('sx-update-mode', 'manual'));
   await native(page, 'save_player_account', { account: fixture.account });
   await page.reload();
   await verifyLibrary(page, gameSource);

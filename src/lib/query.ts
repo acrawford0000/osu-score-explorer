@@ -20,12 +20,13 @@ export type QueryResult = {
   years: string[];
   points: TrendPoint[];
 };
-export function queryLibrary(scores: Score[], query: Query): QueryResult {
+// Keep just the latest filtered order. The array points into worker-owned
+// scores, so changing pages doesn't filter, sort or recalculate totals.
+export function prepareQuery(scores: Score[], query: Query) {
   const filtered = resultsFor(scores, query.filters, query.drill);
   return {
-    requestId: query.requestId,
+    filtered,
     total: filtered.length,
-    ids: filtered.slice(query.page * query.size, (query.page + 1) * query.size).map((s) => s.id),
     maps: new Set(filtered.map((s) => s.mapHash)).size,
     fcs: filtered.reduce((n, s) => n + Number(s.fc), 0),
     years: [...new Set(filtered.map((s) => s.date.slice(0, 4)))].sort(),
@@ -34,4 +35,14 @@ export function queryLibrary(scores: Score[], query: Query): QueryResult {
         ? trends(filtered, query.metric, query.bucket, query.unique)
         : [],
   };
+}
+
+export function queryPage(view: ReturnType<typeof prepareQuery>, query: Query) {
+  const { filtered, ...summary } = view;
+  const rows = filtered.slice(query.page * query.size, (query.page + 1) * query.size);
+  return { ...summary, requestId: query.requestId, ids: rows.map((s) => s.id), rows };
+}
+
+export function queryLibrary(scores: Score[], query: Query): QueryResult {
+  return queryPage(prepareQuery(scores, query), query);
 }

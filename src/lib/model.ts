@@ -105,17 +105,19 @@ export function playerChoices(
   const known = new Map(accounts.map((a) => [a.id, a]));
   const choices = new Map<
     string,
-    { value: string; label: string; names: string[]; date: string }
+    { value: string; label: string; names: Set<string>; date: string }
   >();
   for (const s of scores) {
     const account = s.playerId && s.playerId > 1 ? known.get(s.playerId) : undefined;
     const key = playerKey(s);
     let c = choices.get(key);
     if (!c) {
-      c = { value: key, label: account?.name || s.player, names: [], date: s.date };
+      c = { value: key, label: account?.name || s.player, names: new Set(), date: s.date };
       choices.set(key, c);
     }
-    c.names.push(s.player, ...(s.playerAliases || []), ...(account?.aliases || []));
+    c.names.add(s.player);
+    for (const name of s.playerAliases ?? []) c.names.add(name);
+    for (const name of account?.aliases ?? []) c.names.add(name);
     if (
       !account &&
       (s.date > c.date ||
@@ -135,7 +137,7 @@ export function playerChoices(
         labels.get(c.label.toLowerCase())! > 1
           ? `${c.label} (${c.value.startsWith('id:') ? 'ID ' + c.value.slice(3) : 'unlinked'})`
           : c.label,
-      names: [...new Set(c.names)],
+      names: [...c.names],
     }))
     .sort((a, b) => a.label.localeCompare(b.label));
 }

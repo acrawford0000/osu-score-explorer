@@ -9,19 +9,21 @@
     scoreDate,
     type ComparePage,
   } from './comparison';
-  import type { ComparisonMessage, ComparisonReply } from './comparison.worker';
+  import type { ScoreClient } from './scoreClient';
   import { displaySongName } from './model';
   import type { playerChoices, Score } from './model';
 
   let {
-    scores,
+    client,
+    revision,
     players,
     player,
     mode,
     preferRomanized,
     onOpen,
   }: {
-    scores: Score[];
+    client: ScoreClient;
+    revision: number;
     players: ReturnType<typeof playerChoices>;
     player: string;
     mode: string;
@@ -40,11 +42,7 @@
   let page = $state(0);
   let comparing = $state(false);
   let error = $state('');
-  let worker = $state.raw<Worker | null>(null);
   let result = $state.raw<{ scope: string; page: ComparePage } | null>(null);
-  let requestId = 0;
-  let requestScope = '';
-  let sentLibrary: Score[] | undefined;
   const size = 24;
 
   const left = $derived(
@@ -60,62 +58,34 @@
   const shown = $derived(result?.scope === scope ? result.page : null);
   const pageCount = $derived(Math.max(1, Math.ceil((shown?.total ?? 0) / size)));
 
-  onMount(() => {
-    try {
-      const client = new Worker(new URL('./comparison.worker.ts', import.meta.url), {
-        type: 'module',
-      });
-      client.onmessage = ({ data }: MessageEvent<ComparisonReply>) => {
-        if (data.id !== requestId) return;
-        result = { scope: requestScope, page: data.result };
-        comparing = false;
-      };
-      client.onerror = () => {
-        error = 'Could not compare these histories. Reopen this view to try again.';
-        comparing = false;
-      };
-      worker = client;
-      return () => client.terminate();
-    } catch {
-      error = 'Player comparison could not start. Reopen this view to try again.';
-    }
+  onMount(() => () => {
+    void client.request('clearComparison').catch(() => {});
   });
 
   $effect(() => {
-    const client = worker;
+    void revision;
     const a = left?.value;
     const b = right?.value;
-    const rows = scores;
     const currentScope = scope;
-    const id = ++requestId;
-    if (!a || !b || !client) return;
-    const query: ComparisonMessage = {
-      type: 'compare',
-      id,
-      left: a,
-      right: b,
-      mode,
-      search,
-      includeUnmatched,
-      page,
-      size,
-    };
+    if (!a || !b) return;
+    const query = { left: a, right: b, mode, search, includeUnmatched, page, size };
     comparing = true;
     error = '';
-    const timer = setTimeout(() => {
+    let active = true;
+    const timer = setTimeout(async () => {
       try {
-        requestScope = currentScope;
-        if (sentLibrary !== rows) {
-          client.postMessage({ type: 'library', scores: rows } satisfies ComparisonMessage);
-          sentLibrary = rows;
-        }
-        client.postMessage(query);
+        const data = await client.request('compare', query);
+        if (active) result = { scope: currentScope, page: data };
       } catch {
-        error = 'Could not read the imported histories for comparison.';
-        comparing = false;
+        if (active) error = 'Could not read the imported histories for comparison.';
+      } finally {
+        if (active) comparing = false;
       }
     }, 100);
-    return () => clearTimeout(timer);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   });
 
   $effect(() => {

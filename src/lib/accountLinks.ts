@@ -1,11 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
-import { playerKey, type Library, type PlayerAccount, type Score } from './model';
+import { playerKey, type PlayerAccount, type Score } from './model';
 
 export const listManualLinks = () => invoke<PlayerAccount[]>('list_player_account_links');
 export const saveManualLink = (account: PlayerAccount) =>
-  invoke<Library>('save_player_account', { account });
+  invoke<ArrayBuffer>('save_player_account', { account });
 export const removeManualLink = (id: number) =>
-  invoke<Library>('remove_player_account_link', { id });
+  invoke<ArrayBuffer>('remove_player_account_link', { id });
 
 const normalizeName = (name: string) => name.trim().toLowerCase();
 

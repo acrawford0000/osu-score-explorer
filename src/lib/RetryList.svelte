@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { ArrowDown, ArrowUp, Check, Plus, X } from '@lucide/svelte';
   import { displaySongName, gainLabel, attemptKey, scoreMods, type Score } from './model';
   import { formatMetric } from './comparison';
@@ -9,14 +8,14 @@
     retryScope,
     type RetryListState,
     type RetryLists,
-    type RetryOptions,
     type RetryPin,
     type RetryReport,
   } from './retry';
-  import type { RetryRequest, RetryResponse } from './retry.worker';
+  import type { ScoreClient } from './scoreClient';
 
   let {
-    scores,
+    client,
+    revision,
     player,
     mode,
     sample,
@@ -24,7 +23,8 @@
     lists = $bindable(),
     onOpen,
   }: {
-    scores: Score[];
+    client: ScoreClient;
+    revision: number;
     player: string;
     mode: string;
     sample: boolean;
@@ -39,87 +39,41 @@
   let list = $derived(lists[scope] ?? emptyRetryList);
   let report = $state.raw<RetryReport | null>(null);
   let reportScope = $state('');
-  let worker = $state.raw<Worker | null>(null);
   let failure = $state(false);
   let feedback = $state('');
   let undo = $state.raw<{ scope: string; apply: (list: RetryListState) => RetryListState } | null>(
     null,
   );
 
-  type Pending = { scope: string; scores: Score[]; options: RetryOptions };
-  let pending: Pending | null = null;
-  let active: { id: number; scope: string } | null = null;
-  let previousScores: Score[] | null = null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let nextId = 0;
-
-  function scoreChanges(next: Score[]): Pick<RetryRequest, 'scores' | 'changes'> {
-    const previous = previousScores;
-    previousScores = next;
-    if (next === previous) return {};
-    if (!previous || previous.length !== next.length) return { scores: next };
-    const changes: NonNullable<RetryRequest['changes']> = [];
-    for (const [index, score] of next.entries()) {
-      if (previous[index] !== score) changes.push([index, score]);
-      if (changes.length > next.length / 4) return { scores: next };
-    }
-    return { changes };
-  }
-
-  function schedule() {
-    if (active || timer !== undefined || !pending || !worker) return;
-    timer = setTimeout(() => {
-      timer = undefined;
-      if (!pending || !worker) return;
-      const next = pending;
-      pending = null;
-      active = { id: ++nextId, scope: next.scope };
-      const request: RetryRequest = {
-        id: active.id,
-        options: next.options,
-        ...scoreChanges(next.scores),
-      };
-      worker.postMessage(request);
-    }, 360);
-  }
-
-  onMount(() => {
-    const background = new Worker(new URL('./retry.worker.ts', import.meta.url), {
-      type: 'module',
-    });
-    worker = background;
-    background.onmessage = ({ data }: MessageEvent<RetryResponse>) => {
-      if (data.id !== active?.id) return;
-      reportScope = active.scope;
-      report = data.report;
-      active = null;
-      schedule();
-    };
-    background.onerror = () => {
-      failure = true;
-      report = null;
-      active = null;
-      background.terminate();
-      worker = null;
-    };
-    return () => {
-      clearTimeout(timer);
-      background.terminate();
-    };
-  });
-
   // Notes and manual checkmarks persist immediately without reranking the library.
   const rankingOptions = $derived(
     JSON.stringify({ ...list, pins: list.pins.map((pin) => ({ ...pin, note: '', done: false })) }),
   );
   $effect(() => {
-    if (!worker || !player || mode === '') return;
-    pending = {
-      scope,
-      scores,
-      options: { player, mode, sample, now: Date.now(), list: JSON.parse(rankingOptions) },
+    void revision;
+    if (!player || mode === '') return;
+    const requestedScope = scope;
+    const options = { player, mode, sample, now: Date.now(), list: JSON.parse(rankingOptions) };
+    let active = true;
+    failure = false;
+    const timer = setTimeout(async () => {
+      try {
+        const next = await client.request('retry', options);
+        if (active) {
+          reportScope = requestedScope;
+          report = next;
+        }
+      } catch {
+        if (active) {
+          failure = true;
+          report = null;
+        }
+      }
+    }, 120);
+    return () => {
+      active = false;
+      clearTimeout(timer);
     };
-    schedule();
   });
 
   const current = $derived(reportScope === scope ? report : null);

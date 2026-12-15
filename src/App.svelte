@@ -44,7 +44,6 @@
     defaultFilters,
     playerKey,
     attemptKey,
-    modNames,
     gainLabel,
     displaySongName,
     type Drill,
@@ -52,16 +51,13 @@
     hitBreakdown,
     scoreWebsiteLink,
     type Score,
-    type Library,
     type Filters,
     type GameSource,
     clampPage,
-    playerChoices,
   } from './lib/model';
-  import { updateLinkedSearches } from './lib/accountLinks';
+  import { ScoreClient } from './lib/scoreClient';
+  import type { LibraryInfo, LibrarySummary } from './lib/scoreStore';
   import AccountLinks from './lib/AccountLinks.svelte';
-  import { reassignRetryPins } from './lib/retry';
-  import { demoScores } from './lib/demo';
   import {
     isDesktop,
     loadLibrary,
@@ -156,15 +152,31 @@
   let marked = $state<string[]>([]);
 
   let exportingCsv = $state(false);
-  function exportAll() {
-    if (!worker || searching || exportingCsv) return;
+  async function exportAll() {
+    if (searching || exportingCsv) return;
     exportingCsv = true;
-    worker.postMessage({
-      type: 'export',
-      filters: $state.snapshot(effective),
-      drill,
-      preferRomanized,
-    });
+    try {
+      const { csv, count } = await client.request(
+        'export',
+        $state.snapshot(effective),
+        drill,
+        preferRomanized,
+      );
+      if (isDesktop) {
+        if (await saveCsv(csv)) message = `Saved ${count.toLocaleString()} scores to CSV.`;
+      } else {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+        a.download = `osu-scores-${new Date().toISOString().slice(0, 10)}.csv`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+        message = `Prepared ${count.toLocaleString()} scores for CSV download.`;
+      }
+    } catch (reason) {
+      error = String(reason);
+    } finally {
+      exportingCsv = false;
+    }
   }
   function markPlayer() {
     if (!sample) localStorage.setItem('sx-player-selected', 'yes');
@@ -175,9 +187,19 @@
     displaySongName(score.title, score.titleRomanized, preferRomanized);
   const songArtist = (score: Score) =>
     displaySongName(score.artist, score.artistRomanized, preferRomanized);
-  let scores = $state.raw<Score[]>([]),
-    sample = $state(false),
-    library = $state.raw<Library | null>(null);
+  const client = new ScoreClient();
+  onMount(() => () => client.close());
+  let sample = $state(false);
+  let library = $state.raw<LibraryInfo | null>(null);
+  let catalog = $state.raw<LibrarySummary>({
+    count: 0,
+    rated: 0,
+    allMods: [],
+    modChoices: ['NM'],
+    players: [],
+    names: new Map(),
+  });
+  let revision = $state(0);
   let busy = $state(false),
     error = $state(''),
     message = $state(''),
@@ -268,10 +290,10 @@
     { id: 'ss', label: 'SS scores', icon: Check },
     { id: 'comboChoke', label: 'Combo chokes', icon: Target },
   ];
-  let worker = $state.raw<Worker | null>(null);
   let searching = $state(false);
   let requestId = 0;
-  let result = $state.raw<QueryResult>({
+  let result = $state.raw<QueryResult & { rows: Score[] }>({
+    rows: [],
     requestId: 0,
     total: 0,
     ids: [],
@@ -280,53 +302,52 @@
     years: [],
     points: [],
   });
-  // Calculation patches keep row order and identity. Build the position index
-  // only for full snapshots so 1,000 patches do not rebuild 60,000 entries.
-  const importedRows = $derived(sample ? scores : (library?.scores ?? scores));
-  const positions = $derived(new Map(importedRows.map((s, i) => [s.id, i])));
-  function scoreById(id: string) {
-    const i = positions.get(id);
-    return i === undefined ? undefined : scores[i];
+  async function loadSnapshot(data: ArrayBuffer, relink = false) {
+    const before = filters.player;
+    const outcome = await client.request(
+      'load',
+      data,
+      relink
+        ? {
+            player: before,
+            lists: $state.snapshot(retryLists),
+            searches: localStorage.getItem('sx-searches'),
+          }
+        : undefined,
+    );
+    const { linked } = outcome;
+    library = outcome.library;
+    catalog = outcome.summary;
+    revision++;
+    if (linked) {
+      if (filters.player === before) {
+        filters.player = linked.player;
+        if (before && !linked.player)
+          message = 'Choose a player to continue with the updated account links.';
+      }
+      retryLists = linked.lists;
+      let saved = linked.saved;
+      if (linked.searches !== undefined) {
+        try {
+          localStorage.setItem('sx-searches', linked.searches);
+        } catch {
+          saved = false;
+        }
+      }
+      error = saved
+        ? ''
+        : 'Account links updated. Saved searches could not be updated in local storage.';
+    }
+    return outcome;
   }
-  let patchedScores: Score[] | null = null;
-  function applyUpdates(downloaded: Score[], calculated: Score[]) {
+
+  async function applyUpdates(downloaded: Score[], calculated: Score[]) {
     if (sample || (!downloaded.length && !calculated.length)) return;
-    const metadata = new Map(downloaded.map((s) => [s.id, s]));
-    const patches = new Map([...downloaded, ...calculated].map((s) => [s.id, s]));
-    const changed: Score[] = [];
-    const next = scores.slice();
-    for (const [id, patch] of patches) {
-      const i = positions.get(id);
-      if (i === undefined) continue;
-      const s = scores[i];
-      const sameEngine =
-        !patch.calculationVersion ||
-        patch.calculationVersion.startsWith('lazer-2026') === (calculator === 'lazer');
-      const map = metadata.get(id) ?? s;
-      const updated = {
-        ...s,
-        ...(sameEngine ? patch : {}),
-        title: map.title,
-        artist: map.artist,
-        titleRomanized: map.titleRomanized ?? s.titleRomanized,
-        artistRomanized: map.artistRomanized ?? s.artistRomanized,
-        difficulty: map.difficulty,
-        mapper: map.mapper,
-        hasArtwork: map.hasArtwork,
-        sources: s.sources,
-        playerAliases: s.playerAliases,
-        playerId: s.playerId,
-      };
-      changed.push(updated);
-      next[i] = updated;
+    const patch = await client.request('patch', downloaded, calculated, calculator);
+    if (patch.changed) {
+      catalog = { ...catalog, rated: patch.rated };
+      revision++;
     }
-    if (!changed.length) return;
-    if (worker) {
-      patchedScores = next;
-      worker.postMessage({ type: 'patch', scores: changed });
-    }
-    scores = next;
-    if (selected && patches.has(selected.id)) selected = scoreById(selected.id) || selected;
   }
   onMount(() => {
     if (!isDesktop) return;
@@ -339,7 +360,7 @@
       }
       // Progress calls drain backend updates. Wait until the initial library
       // exists so those updates cannot be consumed and overwritten at startup.
-      if (!library || sample || scanning) {
+      if (!library || sample || scanning || selectingCalculator) {
         if (active) timer = setTimeout(poll, 700);
         return;
       }
@@ -352,10 +373,11 @@
           timer = setTimeout(poll, 350);
           return;
         }
-        queue = status;
-        calculationProgress = calculations;
+        // The status panels don't need to retain the last two batches of rows.
+        queue = { ...status, updates: [] };
+        calculationProgress = { ...calculations, updates: [] };
         if (calculations.updates.length >= 1000) delay = 240;
-        applyUpdates(status.updates, calculator === 'lazer' ? calculations.updates : []);
+        await applyUpdates(status.updates, calculator === 'lazer' ? calculations.updates : []);
       } catch {
         /* An older preview may not expose a queue yet. */
       }
@@ -367,13 +389,45 @@
       clearTimeout(timer);
     };
   });
-  let visible = $derived(
-    result.ids.flatMap((id) => {
-      const s = scoreById(id);
-      return s ? [s] : [];
-    }),
-  );
-  let copyScores = $derived(marked.length ? marked.flatMap((id) => scoreById(id) ?? []) : visible);
+  let visible = $derived(result.rows);
+  let markedRows = $state.raw<Score[]>([]);
+  let copyScores = $derived(marked.length ? markedRows : visible);
+  $effect(() => {
+    void revision;
+    const ids = [...marked];
+    markedRows = [];
+    if (!ids.length) return;
+    let active = true;
+    client
+      .request('lookup', ids)
+      .then((rows) => {
+        if (active) markedRows = rows;
+      })
+      .catch((reason) => {
+        if (active) error = String(reason);
+      });
+    return () => {
+      active = false;
+    };
+  });
+  const selectedId = $derived(selected?.id);
+  $effect(() => {
+    void revision;
+    const id = selectedId;
+    if (!id) return;
+    let active = true;
+    client
+      .request('lookup', [id])
+      .then(([row]) => {
+        if (active) selected = row ?? null;
+      })
+      .catch((reason) => {
+        if (active) error = String(reason);
+      });
+    return () => {
+      active = false;
+    };
+  });
   let replayPageKey = $derived(
     JSON.stringify([
       ...new Set([
@@ -470,67 +524,8 @@
       if (retry) clearTimeout(retry);
     };
   });
-  onMount(() => {
-    const background = new Worker(new URL('./lib/search.worker.ts', import.meta.url), {
-      type: 'module',
-    });
-    worker = background;
-    background.onmessage = (
-      event: MessageEvent<QueryResult | { csv: string | null; error?: string; count: number }>,
-    ) => {
-      if ('csv' in event.data) {
-        exportingCsv = false;
-        if (!event.data.csv) {
-          error = event.data.error || 'CSV export failed.';
-          return;
-        }
-        if (isDesktop) {
-          exportingCsv = true;
-          const count = event.data.count;
-          void saveCsv(event.data.csv)
-            .then((saved) => {
-              if (saved) message = `Saved ${count.toLocaleString()} scores to CSV.`;
-            })
-            .catch((e) => (error = String(e)))
-            .finally(() => (exportingCsv = false));
-          return;
-        }
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(
-          new Blob([event.data.csv], { type: 'text/csv;charset=utf-8' }),
-        );
-        a.download = `osu-scores-${new Date().toISOString().slice(0, 10)}.csv`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-        message = `Prepared ${event.data.count.toLocaleString()} scores for CSV download.`;
-        return;
-      }
-      if (event.data.requestId !== requestId) return;
-      result = event.data;
-      if (restoreScroll !== null) {
-        const y = restoreScroll;
-        restoreScroll = null;
-        void tick().then(() => window.scrollTo(0, y));
-      }
-      if (page > clampPage(page, result.total, size)) page = clampPage(page, result.total, size);
-      searching = false;
-    };
-    background.onerror = () => {
-      exportingCsv = false;
-      error = 'The search worker stopped. Reopen the application to retry.';
-      searching = false;
-    };
-    return () => background.terminate();
-  });
   $effect(() => {
-    if (scores === patchedScores) {
-      patchedScores = null;
-      return;
-    }
-    worker?.postMessage({ type: 'load', scores });
-  });
-  $effect(() => {
-    const background = worker;
+    void revision;
     const query = {
       requestId: ++requestId,
       filters: $state.snapshot(effective),
@@ -542,17 +537,35 @@
       unique,
       progression: section === 'trends',
     };
-    void scores;
-    if (!background) return;
+    if (section !== 'explore' && section !== 'trends') {
+      searching = false;
+      return;
+    }
     searching = true;
-    // Coalesce typing; stale in-flight replies cannot replace newer results.
     const timer = setTimeout(
-      () => background.postMessage({ type: 'query', query }),
+      async () => {
+        try {
+          const response = await client.request('query', query);
+          if (query.requestId !== requestId) return;
+          result = response;
+          if (restoreScroll !== null) {
+            const y = restoreScroll;
+            restoreScroll = null;
+            void tick().then(() => window.scrollTo(0, y));
+          }
+          if (page > clampPage(page, result.total, size))
+            page = clampPage(page, result.total, size);
+        } catch (reason) {
+          if (query.requestId === requestId) error = String(reason);
+        } finally {
+          if (query.requestId === requestId) searching = false;
+        }
+      },
       filters.search ? 120 : 0,
     );
     return () => clearTimeout(timer);
   });
-  let players = $derived(playerChoices(importedRows, library?.playerAccounts));
+  let players = $derived(catalog.players);
   const checkedAccounts = new Set<number>();
   async function refreshIdentity(id: number, report = false) {
     if (!isDesktop || sample || id <= 1) return;
@@ -561,27 +574,13 @@
       const original = library;
       const identity = await refreshPlayerIdentity(id);
       if (sample || library !== original || scanning) return;
-      const ids = new Map(identity.assignments);
-      const accounts = new Map(identity.accounts.map((a) => [a.id, a]));
-      const selectedId = filters.player.startsWith('id:') ? Number(filters.player.slice(3)) : 0;
-      const reassigned = new Set(
-        scores
-          .filter((s) => s.playerId === selectedId)
-          .map((s) => (ids.has(s.id) ? ids.get(s.id) : s.playerId)),
-      );
-      scores = scores.map((s) => {
-        const playerId = ids.has(s.id) ? (ids.get(s.id) ?? undefined) : s.playerId;
-        return {
-          ...s,
-          playerId,
-          playerAliases: playerId ? accounts.get(playerId)?.aliases || [s.player] : [s.player],
-        };
-      });
-      if (selectedId && !scores.some((s) => s.playerId === selectedId) && reassigned.size === 1) {
-        const replacement = [...reassigned][0];
-        if (replacement) filters.player = `id:${replacement}`;
-      }
-      if (library) library = { ...library, scores, playerAccounts: identity.accounts };
+      const player = filters.player;
+      const updated = await client.request('identity', identity, player);
+      if (sample || library !== original) return;
+      if (filters.player === player) filters.player = updated.player;
+      catalog = { ...catalog, players: updated.players, names: updated.names };
+      if (library) library = { ...library, playerAccounts: identity.accounts };
+      revision++;
       if (report) message = 'Player names refreshed from osu! profiles.';
     } catch (e) {
       if (report) error = String(e);
@@ -606,10 +605,8 @@
       }
     }
   });
-  let allMods = $derived([...new Set(importedRows.flatMap(modNames))].sort());
-  let modChoices = $derived(
-    [...new Set([...importedRows.map(scoreMods), ...allMods, 'NM'])].sort(),
-  );
+  let allMods = $derived(catalog.allMods);
+  let modChoices = $derived(catalog.modChoices);
   let mods = $derived(
     filters.mod && !modChoices.includes(filters.mod) ? [...modChoices, filters.mod] : modChoices,
   );
@@ -622,10 +619,10 @@
   }
   let currentPreset = $derived(presets.find((p) => p.id === filters.preset) || presets[0]);
   let trendPoints = $derived(result.points);
-  let rated = $derived(scores.filter((s) => s.stars !== null).length);
+  let rated = $derived(catalog.rated);
   let filteredDates = $derived(result.years);
   let summary = $derived([
-    { label: 'Imported scores', value: scores.length.toLocaleString() },
+    { label: 'Imported scores', value: catalog.count.toLocaleString() },
     {
       label: 'Beatmaps in view',
       value: result.maps.toLocaleString(),
@@ -666,13 +663,12 @@
           startupRetryList(),
           scanProgress(),
         ]);
-        library = initial;
+        const { library: loaded } = await loadSnapshot(initial);
         progress = previous;
-        scores = library.scores;
-        calculator = library.calculator || 'rosu';
-        if (library.gameSources) gameSources = library.gameSources;
+        calculator = loaded.calculator || 'rosu';
+        if (loaded.gameSources) gameSources = loaded.gameSources;
         defaultPlayer();
-        const matches = library.playerAccounts?.filter((a) =>
+        const matches = loaded.playerAccounts?.filter((a) =>
           [a.name, ...a.aliases].some(
             (n) => n.toLowerCase() === library?.defaultPlayer?.toLowerCase(),
           ),
@@ -681,7 +677,7 @@
         if (openRetries) {
           filters.mode = '0';
           if (own) filters.player = `id:${own.id}`;
-          else if (library.defaultPlayer) filters.player = library.defaultPlayer;
+          else if (loaded.defaultPlayer) filters.player = loaded.defaultPlayer;
           section = 'retry';
         }
         if (openRetries && gameSources.length && progress?.phase === 'idle') {
@@ -726,8 +722,11 @@
   }
   async function returnToLibrary() {
     try {
-      if (isDesktop) library = await loadLibrary();
-      scores = library?.scores ?? [];
+      if (isDesktop) await loadSnapshot(await loadLibrary());
+      else {
+        catalog = await client.request('sample', false);
+        revision++;
+      }
       if (library?.gameSources) gameSources = library.gameSources;
       restoreView();
       section = 'explore';
@@ -735,8 +734,15 @@
       error = String(e);
     }
   }
-  function demo() {
-    if (sample) return;
+  async function demo() {
+    if (sample || busy) return;
+    let next: LibrarySummary;
+    try {
+      next = await client.request('sample', true);
+    } catch (reason) {
+      error = String(reason);
+      return;
+    }
     drill = null;
     sampleView = {
       filters: $state.snapshot(filters),
@@ -748,7 +754,8 @@
       entireHistory,
     };
     entireHistory = false;
-    scores = demoScores();
+    catalog = next;
+    revision++;
     sample = true;
     filters = { ...defaultFilters, player: 'name:sample player' };
     message = 'Sample library loaded. Values are illustrative; your files have not been imported.';
@@ -758,7 +765,7 @@
       !filters.player &&
       !localStorage.getItem('sx-player-selected') &&
       library?.defaultPlayer &&
-      scores.some((s) => s.player === library!.defaultPlayer)
+      catalog.names.has(library.defaultPlayer.trim().toLowerCase())
     )
       filters.player = library.defaultPlayer;
   }
@@ -927,37 +934,18 @@
   }
   async function changeCalculator(value: string) {
     selectingCalculator = true;
+    importEpoch++;
     try {
-      library = await selectCalculator(value);
-      calculator = library.calculator || value;
-      scores = library.scores;
+      const outcome = await loadSnapshot(await selectCalculator(value));
+      calculator = outcome.library.calculator || value;
     } catch (e) {
       error = String(e);
     } finally {
       selectingCalculator = false;
     }
   }
-  function replaceAccounts(next: Library) {
-    // Keep the current selection only if it still identifies a single history.
-    if (filters.player && !next.scores.some((s) => playerKey(s) === filters.player)) {
-      const moved = new Set(
-        next.scores
-          .filter((s) => {
-            const old = scoreById(s.id);
-            return old && playerKey(old) === filters.player;
-          })
-          .map(playerKey),
-      );
-      filters.player = moved.size === 1 ? [...moved][0] : '';
-      if (!filters.player) message = 'Choose a player to continue with the updated account links.';
-    }
-    const saved = updateLinkedSearches(scores, next.scores, localStorage);
-    retryLists = reassignRetryPins($state.snapshot(retryLists), scores, next.scores);
-    library = next;
-    scores = next.scores;
-    error = saved
-      ? ''
-      : 'Account links updated. Saved searches could not be updated in local storage.';
+  async function replaceAccounts(next: ArrayBuffer) {
+    await loadSnapshot(next, true);
   }
   async function chooseDownloadSongs() {
     if (!isDesktop) return;
@@ -1107,16 +1095,14 @@
         .filter((s, i) => target === 'both' || s.kind === target || i === target);
       if (!resume && !selectedSources.length)
         throw new Error('No matching game folders configured.');
-      const outcome = await scanLibrary(resume ? null : selectedSources, force);
+      const outcome = await loadSnapshot(await scanLibrary(resume ? null : selectedSources, force));
       const latest = outcome.library;
       completed = outcome.completed;
       cancelled = outcome.cancelled;
-      library = latest;
-      scores = latest.scores;
       restoreView();
       defaultPlayer();
       error = outcome.errors.join(' ');
-      message = `${cancelled ? 'Import cancelled' : completed ? 'Library ready' : 'No folders imported'} · ${completed} folders checked · ${(latest.newScores ?? 0).toLocaleString()} new scores · ${scores.length.toLocaleString()} combined scores · ${latest.calculated.toLocaleString()} calculations saved`;
+      message = `${cancelled ? 'Import cancelled' : completed ? 'Library ready' : 'No folders imported'} · ${completed} folders checked · ${(latest.newScores ?? 0).toLocaleString()} new scores · ${catalog.count.toLocaleString()} combined scores · ${latest.calculated.toLocaleString()} calculations saved`;
     } catch (e) {
       error = String(e);
     } finally {
@@ -1175,7 +1161,7 @@
     <div class="nav-caption">LIBRARY</div>
     <button class:active={section === 'explore'} class="nav-item" onclick={() => preset('all')}
       ><Disc3 size={18} />Explore scores<span class="nav-count"
-        >{scores.length ? number(scores.length) : '—'}</span
+        >{catalog.count ? number(catalog.count) : '—'}</span
       ></button
     >
     <button
@@ -1202,7 +1188,7 @@
     <div class="local-note">
       <span class="status-dot"></span>{sample
         ? 'Sample library'
-        : scores.length
+        : catalog.count
           ? 'Local library ready'
           : 'Your library, on your device'}<small
         >{sample ? 'Illustrative scores only' : 'No uploads. Original files stay untouched.'}</small
@@ -1411,7 +1397,8 @@
         </div>
         {#if section === 'retry'}
           <RetryList
-            {scores}
+            {client}
+            {revision}
             player={filters.player}
             mode={filters.mode}
             {sample}
@@ -1421,7 +1408,8 @@
           />
         {:else}
           <ComparePlayers
-            {scores}
+            {client}
+            {revision}
             {players}
             player={filters.player}
             mode={filters.mode}
@@ -1467,7 +1455,7 @@
                 class:chosen={filters.preset === p.id}
                 onclick={() => (filters.preset = p.id)}
                 ><p.icon size={15} />{p.label}{#if p.id === 'all'}<span
-                    >{number(scores.length)}</span
+                    >{number(catalog.count)}</span
                   >{/if}</button
               >{/each}
           </div>
@@ -1703,7 +1691,7 @@
               · Updating results…{/if}{#if effective.search}
               matching “{filters.search}”{/if}</span
           ><span
-            >{#if scores.length}{filteredDates[0] ?? '—'} — {filteredDates.at(-1) ?? '—'}<span
+            >{#if catalog.count}{filteredDates[0] ?? '—'} — {filteredDates.at(-1) ?? '—'}<span
                 class="divider">/</span
               >{sample
                 ? 'Sample values'
@@ -1717,7 +1705,7 @@
           >
             {onlineProgressLabel}
           </p>{/if}
-        {#if busy && !scores.length}<div class="empty-state">
+        {#if busy && !catalog.count}<div class="empty-state">
             <RefreshCw class="spin" size={30} />
             <h2>Building your local library</h2>
             <p>
@@ -1725,7 +1713,7 @@
               load directly.
             </p>
           </div>
-        {:else if !scores.length}<div class="empty-state">
+        {:else if !catalog.count}<div class="empty-state">
             <div class="empty-orbit"><Disc3 size={40} strokeWidth={1.3} /></div>
             <span class="eyebrow">WELCOME TO YOUR SCORE ARCHIVE</span>
             <h2>Your next discovery is already in your history.</h2>
@@ -1867,7 +1855,7 @@
           </div>
           <CopyTable
             title={`Scores · ${selectedPlayerLabel || 'All players'} · ${marked.length ? marked.length + ' selected' : 'Page ' + (page + 1)}`}
-            disabled={searching}
+            disabled={searching || (marked.length > 0 && !markedRows.length)}
             columns={[
               { label: 'Beatmap', maxWidth: 60 },
               { label: 'Player', maxWidth: 26 },
@@ -2063,7 +2051,7 @@
                   : 'Build a picture of your progress.'}
               </h2>
               <p>Import scores with available calculations, or explore sample data.</p>
-              {#if !scores.length}<button class="button" onclick={demo}>Load sample library</button
+              {#if !catalog.count}<button class="button" onclick={demo}>Load sample library</button
                 >{/if}
             </div>{/if}
         </div>
@@ -2121,7 +2109,7 @@
             <FolderOpen size={22} />
             <h2>Sources & exports</h2>
             <p>Read scores from stable and lazer, and choose where to save replay exports.</p>
-            {#each gameSources as source, index (source)}<div class="source-row">
+            {#each gameSources as source, index (source)}<div class="source-row game-source">
                 <span>{source.kind === 'stable' ? 'Stable' : 'Lazer'}</span><code
                   >{source.root}</code
                 ><button class="text-button" onclick={editFolders}>Configure</button><button
@@ -2262,20 +2250,32 @@
               to sign in.
             </p>
             <ol class="api-steps">
+              <li>Sign in to your account on the osu! website.</li>
               <li>
-                <a
+                Open <a
                   href="https://osu.ppy.sh/home/account/edit#new-oauth-application"
                   target="_blank"
                   rel="noreferrer"
-                  onclick={visitApiRegistration}>Open your osu! account settings</a
-                > and sign in.
+                  onclick={visitApiRegistration}
+                  >https://osu.ppy.sh/home/account/edit#new-oauth-application</a
+                >.
+              </li>
+              <li>Click <strong>New OAuth Application</strong>.</li>
+              <li>
+                Enter <strong>osu! Score Explorer</strong> under <strong>Application Name</strong>.
+                Leave <strong>Application Callback URLs</strong> blank.
+              </li>
+              <li>Click <strong>Register application</strong>.</li>
+              <li>
+                Paste the <strong>Client ID</strong> below. Click
+                <strong>Show client secret</strong>
+                on osu! and paste the full value into <strong>Client Secret</strong>.
+                <strong>Copy the secret before leaving the page.</strong> osu! only shows it once. Keep
+                both values private.
               </li>
               <li>
-                Create an OAuth application named <strong>osu! Score Explorer</strong>. Leave the
-                callback URL empty.
-              </li>
-              <li>
-                Copy its Client ID and Client secret below, then connect to verify and save them.
+                Click <strong>{onlineConnected ? 'Reconnect API' : 'Connect osu! API'}</strong> and look
+                for “Connected for this session.”
               </li>
             </ol>
             <div class="download-api-fields">
@@ -2290,7 +2290,7 @@
                 /></label
               >
               <label class="form-label"
-                >Client secret<input
+                >Client Secret<input
                   aria-label="osu API client secret"
                   type="password"
                   bind:value={apiClientSecret}
@@ -2381,7 +2381,7 @@
             </dl>
             <AccountLinks
               accounts={library?.playerAccounts ?? []}
-              scores={importedRows}
+              namedScores={catalog.names}
               disabled={!isDesktop || busy || sample}
               onLibrary={replaceAccounts}
               onRefresh={(id) => refreshIdentity(id, true)}
@@ -2652,7 +2652,7 @@
             >
           {/if}
         </div>
-        <Attempts {scores} score={selected} onOpen={(score) => (selected = score)} />
+        <Attempts {client} {revision} score={selected} onOpen={(score) => (selected = score)} />
         {#if songMessage}<p role="status">{songMessage}</p>{/if}
         <dl class="score-facts">
           <dt>Combo</dt>

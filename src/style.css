@@ -1055,22 +1055,24 @@ tbody tr:hover {
   padding: 10px 0;
   border-top: 1px solid var(--border);
 }
+.source-row.game-source {
+  display: grid;
+  grid-template-columns: 4em minmax(0, 1fr) max-content max-content;
+  column-gap: 16px;
+}
+.game-source code {
+  min-width: 0;
+}
 .source-row code {
   font-size: 9px;
   max-width: 100%;
   overflow-wrap: anywhere;
   color: var(--muted);
 }
-.source-row .text-button {
-  margin-left: auto;
-}
 .replay-folder-row input {
   min-width: 120px;
   flex: 1;
   font-size: 10px;
-}
-.replay-folder-row .text-button {
-  margin-left: 0;
 }
 dl {
   font-size: 10px;
@@ -1513,7 +1515,16 @@ dd {
 
 .api-steps {
   padding-left: 22px;
-  line-height: 1.8;
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 0 0 20px;
+}
+.api-steps a {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
 }
 .api-steps li + li {
   margin-top: 8px;
@@ -1546,9 +1557,6 @@ dd {
 }
 #osu-api-settings .download-api-fields {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-}
-.api-steps {
-  font-size: 13px;
 }
 @media (max-width: 600px) {
   #osu-api-settings .download-api-fields {

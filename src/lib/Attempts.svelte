@@ -1,22 +1,18 @@
 <script lang="ts">
   import { GitCompareArrows } from '@lucide/svelte';
-  import {
-    attemptHistory,
-    comparisonReferences,
-    formatDelta,
-    formatMetric,
-    modDescription,
-    scoreDate,
-    scoreTime,
-  } from './comparison';
+  import { formatDelta, formatMetric, modDescription, scoreDate, scoreTime } from './comparison';
   import type { Score } from './model';
+  import type { ScoreClient } from './scoreClient';
+  import type { ScoreStore } from './scoreStore';
 
   let {
-    scores,
+    client,
+    revision,
     score,
     onOpen,
   }: {
-    scores: Score[];
+    client: ScoreClient;
+    revision: number;
     score: Score;
     onOpen: (score: Score) => void;
   } = $props();
@@ -26,19 +22,41 @@
   let page = $state(0);
   let choice = $state<{ id: string; current: string } | null>(null);
   const size = 10;
-  const attempts = $derived(open ? attemptHistory(scores, score, anyMods) : []);
-  const references = $derived(comparisonReferences(attempts, score));
-  const otherAttempts = $derived(attempts.filter((attempt) => attempt.id !== score.id));
-  const reference = $derived(
-    (choice?.current === score.id && otherAttempts.find((attempt) => attempt.id === choice?.id)) ||
-      references.previous ||
-      references.bestPP ||
-      references.bestAccuracy ||
-      otherAttempts[0],
+  type Result = ReturnType<ScoreStore['attempts']>;
+  let loaded = $state.raw<{ id: string; anyMods: boolean; page: number; data: Result } | null>(
+    null,
   );
-  const pageCount = $derived(Math.max(1, Math.ceil(attempts.length / size)));
+  const result = $derived(
+    loaded?.id === score.id && loaded.anyMods === anyMods && loaded.page === page
+      ? loaded.data
+      : null,
+  );
+  let failure = $state(false);
+  $effect(() => {
+    void revision;
+    if (!open) return;
+    const { id } = score;
+    const scope = { id, anyMods, page };
+    const chosen = choice?.current === id ? choice.id : undefined;
+    let active = true;
+    failure = false;
+    client
+      .request('attempts', id, anyMods, page, size, chosen)
+      .then((data) => {
+        if (active) loaded = { ...scope, data };
+      })
+      .catch(() => {
+        if (active) failure = true;
+      });
+    return () => {
+      active = false;
+    };
+  });
+  const references = $derived(result?.references);
+  const reference = $derived(result?.reference);
+  const pageCount = $derived(Math.max(1, Math.ceil((result?.total ?? 0) / size)));
   const currentPage = $derived(Math.min(page, pageCount - 1));
-  const visible = $derived(attempts.slice(currentPage * size, (currentPage + 1) * size));
+  const visible = $derived(result?.rows ?? []);
   const metrics = [
     { key: 'pp', label: 'PP', digits: 1, unit: '', deltaUnit: '' },
     { key: 'accuracy', label: 'Accuracy', digits: 2, unit: '%', deltaUnit: ' p.p.' },
@@ -72,6 +90,10 @@
       </label>
       {#if !score.mapHash}
         <p class="muted">This score has no map revision to match.</p>
+      {:else if failure}
+        <p role="alert">Could not load this history. Close and reopen the score to try again.</p>
+      {:else if !result || !references}
+        <p role="status">Loading attempts…</p>
       {:else if !reference}
         <p class="muted">
           {anyMods
@@ -126,7 +148,7 @@
           )}
         </p>
         <p class="muted history-heading">
-          {attempts.length.toLocaleString()} attempts · Newest first
+          {result.total.toLocaleString()} attempts · Newest first
         </p>
         <div class="table-wrap">
           <table aria-label="Attempts by date">
