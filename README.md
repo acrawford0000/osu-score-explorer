@@ -1,5 +1,7 @@
 # osu! Score Explorer
 
+**Slint branch** · [Preview and setup](slint/README.md) · [Redesign notes for reusable Slint and Svelte toolbox components](docs/slint-toolbox.md)
+
 Find the plays you almost nailed. Browse your **osu!stable and osu!lazer** scores together across all four game modes, even offline.
 
 **[Download for Windows (x64)](https://github.com/acrawford0000/osu-score-explorer/releases/latest)** · Installer or portable ZIP
