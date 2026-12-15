@@ -4,6 +4,7 @@
 }
 :root[data-theme='light'] {
   --scheme: light;
+  --on-accent: #fff;
 }
 :root[data-theme='bento'] {
   --bg: #2d394d;
@@ -64,6 +65,7 @@
 :root[data-theme='paper'] {
   color-scheme: light;
   --scheme: light;
+  --on-accent: #fff;
   --bg: #eee;
   --sidebar: #e3e3e3;
   --panel: #f8f8f8;
