@@ -24,6 +24,6 @@ Find the plays you almost nailed. Browse your **osu!stable and osu!lazer** score
 
 Your local library works offline. The installed app can download updates automatically. You can choose to install them when you close it. Prefer to check manually? Change **App updates** in **Library & settings**. Portable copies default to manual checks.
 
-[User guide](docs/guide.md) · [Roadmap](TODO.md) · [Build from source](docs/development.md) · [Credits](THIRD_PARTY_NOTICES.md) · [GPL-3.0](LICENSE)
+[User guide](docs/guide.md) · [Roadmap](TODO.md) · [Build from source](docs/development.md) · [Credits](THIRD_PARTY_NOTICES.md) · [GPL-3.0](LICENSE) · [Code signing policy](CODE_SIGNING.md) · [Privacy](PRIVACY.md)
 
 An independent community project, unaffiliated with the osu! team.
