@@ -65,6 +65,31 @@ impl Checks {
 }
 
 impl Media {
+    pub fn online_progress(&self) -> Option<String> {
+        let checks = &self.cards;
+        if !checks.connected || checks.viewport.is_empty() {
+            return None;
+        }
+        let local = checks
+            .results
+            .values()
+            .filter(|b| **b == Badge::Local)
+            .count();
+        let online = checks
+            .results
+            .values()
+            .filter(|b| **b == Badge::Online)
+            .count();
+        let checked = checks
+            .results
+            .values()
+            .filter(|b| matches!(b, Badge::Online | Badge::Missing))
+            .count();
+        let total = checks.viewport.len().saturating_sub(local);
+        (total > 0)
+            .then(|| format!("Online replays   {checked}/{total} checked · {online} available"))
+    }
+
     pub fn clear_cards(&mut self) {
         self.cards.results.clear();
         self.cards.viewport.clear();
@@ -151,7 +176,15 @@ impl Media {
             _ => return false,
         };
         let text = if online { "Online replay" } else { "Replay" };
-        let button = ui.place(rect, Button::new(text).small());
+        let button = ui.place(
+            rect,
+            Button::new(
+                egui::RichText::new(format!("↓  {text}"))
+                    .size(11.)
+                    .color(ui.visuals().selection.stroke.color),
+            )
+            .small(),
+        );
         if button.clicked() && !self.busy() {
             self.set_selection(path, id);
             self.export(ui.ctx(), Selection::new(path, id), online, None);

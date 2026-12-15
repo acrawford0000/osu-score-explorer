@@ -183,6 +183,8 @@ pub struct Catalog {
     pub players: Vec<Player>,
     pub player_order: Vec<usize>,
     pub default_player: Option<usize>,
+    pub warnings: Vec<String>,
+    pub rated: usize,
     pub engine: String,
     pub imported: Option<String>,
 }
@@ -267,6 +269,7 @@ impl Catalog {
             value
         };
         let mut plays = Vec::with_capacity(lib.scores.len());
+        let mut rated = 0;
         // Consume the full imported records, retaining only fields used by the browser.
         // Metadata repeats across attempts, even when the score and mods differ.
         for s in lib.scores {
@@ -276,7 +279,10 @@ impl Catalog {
             );
             let account = *accounts.entry(key).or_insert_with_key(|key| {
                 let info = s.player_id.and_then(|id| names.get(&id));
-                let name = info.map(|a| &a.name).unwrap_or(&s.player);
+                let name = info
+                    .map(|a| &a.name)
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or(&s.player);
                 let aliases: Vec<_> = info
                     .into_iter()
                     .flat_map(|a| a.aliases.iter())
@@ -290,7 +296,11 @@ impl Catalog {
                     candidates.push(players.len());
                 }
                 players.push(Player {
-                    name: name.clone(),
+                    name: if name.trim().is_empty() {
+                        "Unknown player".into()
+                    } else {
+                        name.clone()
+                    },
                     key: key.clone(),
                     search: aliases.join("\n"),
                 });
@@ -327,12 +337,17 @@ impl Catalog {
                     search,
                 })
                 .or_insert(next);
+            rated += usize::from(s.stars.is_some());
             plays.push(Play {
                 id: s.id.into(),
                 rules: rule,
                 song,
                 account,
-                player: intern(&s.player),
+                player: intern(if s.player.trim().is_empty() {
+                    "Unknown player"
+                } else {
+                    &s.player
+                }),
                 date: utc(s.date),
                 status: intern(&s.status),
                 mods: intern(&mods),
@@ -379,6 +394,8 @@ impl Catalog {
             default_player,
             songs: songs.into_iter().map(|(s, _)| s).collect(),
             players,
+            warnings: lib.warnings,
+            rated,
             engine: lib.engine,
             imported: lib.imported_at,
         }

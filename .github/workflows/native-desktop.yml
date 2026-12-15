@@ -39,10 +39,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libgl1-mesa-dev libsdl2-dev libsdl2-ttf-dev fonts-dejavu-core fonts-noto-cjk xvfb
+          sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libgl1-mesa-dev libsdl2-dev libpango1.0-dev libcairo2-dev libxrandr-dev libxcursor-dev libxinerama-dev libssl-dev fonts-dejavu-core fonts-noto-cjk xvfb
       - name: macOS desktop dependencies
         if: runner.os == 'macOS' && github.ref_name == 'nuklear'
-        run: brew install pkg-config sdl2 sdl2_ttf
+        run: brew install pkgconf sdl2 pango cairo
       - name: Rust toolchain
         run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
@@ -58,7 +58,9 @@ jobs:
         if: hashFiles('scripts/package-native-unix.sh') != ''
         with:
           name: ${{ github.ref_name }}-${{ matrix.os }}
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

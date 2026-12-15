@@ -178,6 +178,8 @@ pub(crate) fn harness_with_state(state: Explorer, size: [f32; 2], scale: f32) ->
         // Card thumbnails and replay badges can finish on different frames.
         // Keep a finite repaint limit while allowing the last visible rows to settle.
         .with_max_steps(32)
+        // Kittest applies its base theme after the app context setup.
+        .with_theme(ui::base_theme(theme))
         .with_context_setup(move |ctx| {
             ui::apply_theme(ctx, theme);
             ctx.add_font_provider(Arc::new(
@@ -263,6 +265,8 @@ fn replacement_results_clear_an_old_selection_even_during_a_search() {
 fn bounds_sources_and_spelling_are_interactive() {
     let dir = sample();
     let mut h = harness(&dir.path().join("library.sqlite"), [1000., 660.], 1.);
+    h.get_by_label("Filters").click();
+    settle(&mut h);
     for (name, value) in [("Max Stars", "5"), ("Min Stars", "5")] {
         h.get_by_label(name).click();
         h.run();
@@ -279,6 +283,10 @@ fn bounds_sources_and_spelling_are_interactive() {
     h.get_by_label("lazer").click();
     settle(&mut h);
     h.get_by_label("Select stable or lazer.");
+    h.get_by_label("No stable   ×").click();
+    settle(&mut h);
+    assert!(h.state().filter.stable);
+    assert!(!h.state().filter.lazer);
     h.get_by_label("Reset filters").click();
     settle(&mut h);
     assert_eq!(h.state().results.as_ref().unwrap().rows.len(), 3);
@@ -348,10 +356,12 @@ fn library_preview() {
             .save(Path::new(&file).with_extension("details.png"))
             .unwrap();
         h.set_size(egui::vec2(1350., 840.));
+        settle(&mut h);
         if h.state().filter.account.is_some() {
             for (label, extension) in [
                 ("Progression", "progression.png"),
                 ("Retry list", "retries.png"),
+                ("Library & settings", "settings.png"),
                 ("Explore scores", "browse.png"),
             ] {
                 h.get_by_role_and_label(egui::Role::Button, label).click();
@@ -379,6 +389,38 @@ fn library_preview() {
                 .unwrap()
                 .save(Path::new(&file).with_extension("cards.png"))
                 .unwrap();
+            h.set_size(egui::vec2(1920., 1017.));
+            settle(&mut h);
+            h.render()
+                .unwrap()
+                .save(Path::new(&file).with_extension("cards-wide.png"))
+                .unwrap();
+            h.get_by_label("Progression").click();
+            settle(&mut h);
+            h.render()
+                .unwrap()
+                .save(Path::new(&file).with_extension("progression-wide.png"))
+                .unwrap();
+            h.set_size(egui::vec2(1350., 840.));
+            settle(&mut h);
+            for (theme, name) in [("Explorer Light", "light"), ("Catppuccin", "dark")] {
+                h.get_by_role_and_label(egui::Role::Button, "Library & settings")
+                    .click();
+                settle(&mut h);
+                h.get_by_label(theme).click();
+                settle(&mut h);
+                h.render()
+                    .unwrap()
+                    .save(Path::new(&file).with_extension(format!("settings-{name}.png")))
+                    .unwrap();
+                h.get_by_role_and_label(egui::Role::Button, "SS chokes")
+                    .click();
+                settle(&mut h);
+                h.render()
+                    .unwrap()
+                    .save(Path::new(&file).with_extension(format!("cards-{name}.png")))
+                    .unwrap();
+            }
             h.get_by_label("Table").click();
             settle(&mut h);
         }
@@ -472,6 +514,8 @@ fn browse_progression_drill_compare_attempts_and_cards() {
     let mut h = harness(&dir.path().join("library.sqlite"), [1250., 840.], 1.);
     h.get_by_label("Progression").click();
     settle(&mut h);
+    h.get_by_label("2022").scroll_to_me();
+    settle(&mut h);
     h.get_by_label("2022").click();
     settle(&mut h);
     assert_eq!(h.state().results.as_ref().unwrap().rows.len(), 1);
@@ -527,8 +571,6 @@ fn browse_progression_drill_compare_attempts_and_cards() {
     settle(&mut h);
     h.get_by_label("Library & settings").click();
     settle(&mut h);
-    h.get_by_label("Theme").click();
-    h.run();
     h.get_by_label("Paper").click();
     settle(&mut h);
     assert_eq!(h.state().prefs.theme, 6);
@@ -589,4 +631,93 @@ fn compare_native_and_desktop_catalogs() {
         actual.players.len(),
         actual.songs.len()
     );
+}
+
+#[test]
+fn launch_view_switches_do_not_become_database_paths() {
+    let parse = |args: &[&str]| crate::launch_args(args.iter().map(std::ffi::OsString::from));
+    assert_eq!(parse(&["--cards"]), (None, false, Some(true)));
+    assert_eq!(
+        parse(&["--retry-list", "test.sqlite", "--table"]),
+        (Some("test.sqlite".into()), true, Some(false))
+    );
+    assert_eq!(
+        parse(&["--table", "--cards", "test.sqlite"]),
+        (Some("test.sqlite".into()), false, Some(true))
+    );
+}
+
+#[test]
+fn settings_show_saved_import_notices_and_empty_names_have_a_label() {
+    let dir = sample();
+    let path = dir.path().join("library.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        r#"UPDATE scores SET data=json_set(data, '$.player', ' ') WHERE id='b';
+    INSERT OR REPLACE INTO metadata VALUES('warnings','["Missing Songs folder"]');"#,
+    )
+    .unwrap();
+    let mut h = harness(&path, [1000., 660.], 1.);
+    let catalog = &h.state().results.as_ref().unwrap().data;
+    let player = catalog.account_for("name:").unwrap();
+    assert_eq!(catalog.players[player].name, "Unknown player");
+    h.get_by_label("Library & settings").click();
+    settle(&mut h);
+    h.get_by_label("Missing Songs folder");
+    h.get_by_label_contains("Check for egui updates");
+    h.get_by_label("Reload library").click();
+    settle(&mut h);
+    h.get_by_label("Missing Songs folder");
+}
+
+#[test]
+fn all_nine_appearance_choices_change_the_palette_and_survive_reopening() {
+    use crate::preferences::Preferences;
+    let dir = sample();
+    let settings = dir.path().join("settings.json");
+    let open = || {
+        let prefs = Preferences::open(&settings).unwrap();
+        let state = Explorer::start(
+            dir.path().join("library.sqlite"),
+            &egui::Context::default(),
+            prefs,
+            true,
+            false,
+        );
+        harness_with_state(state, [1000., 660.], 1.)
+    };
+    let mut h = open();
+    for (index, name, background, light) in [
+        (1, "Explorer Dark", [16, 17, 21], false),
+        (2, "Explorer Light", [247, 247, 250], true),
+        (3, "Serika Dark", [50, 52, 55], false),
+        (4, "Nord", [36, 41, 51], false),
+        (5, "Catppuccin", [30, 30, 46], false),
+        (6, "Paper", [238, 238, 238], true),
+        (7, "osu! Web Dark", [28, 23, 25], false),
+        (8, "Discord Dark", [49, 51, 56], false),
+        (0, "Bento", [45, 57, 77], false),
+    ] {
+        h.get_by_role_and_label(egui::Role::Button, "Library & settings")
+            .click();
+        settle(&mut h);
+        h.get_by_label(name).click();
+        settle(&mut h);
+        let active = h.ctx.global_style();
+        let [r, g, b] = background;
+        assert_eq!(
+            active.visuals.panel_fill,
+            egui::Color32::from_rgb(r, g, b),
+            "{name}"
+        );
+        assert_eq!(active.visuals.dark_mode, !light, "{name}");
+        drop(h);
+        h = open();
+        assert_eq!(h.state().prefs.theme, index, "{name}");
+        assert_eq!(
+            h.ctx.global_style().visuals.panel_fill,
+            active.visuals.panel_fill,
+            "{name}"
+        );
+    }
 }

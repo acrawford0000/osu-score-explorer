@@ -105,7 +105,7 @@ impl Media {
             api: api_settings::State::default(),
             client_id: String::new(),
             secret: String::new(),
-            restore: !cfg!(test),
+            restore: cfg!(windows) && !cfg!(test),
             replay: None,
             exports: ReplayActions::default(),
             last_export: None,

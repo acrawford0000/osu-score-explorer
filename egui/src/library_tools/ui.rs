@@ -3,7 +3,7 @@ use eframe::egui::{Button, ComboBox, Label, ProgressBar, TextEdit, Ui};
 
 impl LibraryTools {
     pub fn show(&mut self, ui: &mut Ui, path: &Path, writable: bool) -> Option<PathBuf> {
-        ui.heading("Library & settings");
+        ui.heading("Local library");
         ui.add_space(6.0);
         if writable {
             self.watch(path, ui.ctx());

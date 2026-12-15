@@ -54,6 +54,7 @@ pub fn list(c: &Connection) -> Result<Vec<GameSource>, String> {
 // Only validate explicit edits. An offline drive must not prevent another source
 // from being rescanned or make its existing history disappear.
 pub fn save_edits(c: &Connection, sources: Vec<GameSource>) -> Result<Vec<GameSource>, String> {
+    let existing = list(c)?;
     let mut seen = std::collections::HashSet::new();
     for (index, source) in sources.iter().enumerate() {
         let folder = index + 1;
@@ -68,18 +69,21 @@ pub fn save_edits(c: &Connection, sources: Vec<GameSource>) -> Result<Vec<GameSo
                 "choose an absolute folder for entry {folder} containing {file}"
             ));
         }
+        if !seen.insert(key(&source.kind, root)) {
+            return Err(format!(
+                "folder {folder} repeats another {} library",
+                source.kind
+            ));
+        }
+        if existing.contains(source) {
+            continue;
+        }
         let db = root.join(file);
         let metadata = std::fs::File::open(&db)
             .and_then(|f| f.metadata())
             .map_err(|err| format!("cannot read {} in folder {folder} ({err})", db.display()))?;
         if !metadata.is_file() || metadata.len() == 0 {
             return Err(format!("folder {folder} needs a nonempty {file} file"));
-        }
-        if !seen.insert(key(&source.kind, root)) {
-            return Err(format!(
-                "folder {folder} repeats another {} library",
-                source.kind
-            ));
         }
         if source.kind == "stable"
             && let Some(path) = source.songs.as_deref().filter(|p| !p.trim().is_empty())

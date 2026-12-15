@@ -5,29 +5,48 @@ fn metric(v: Option<f64>) -> String {
     v.map_or_else(|| "—".into(), |v| format!("{v:.2}"))
 }
 
-fn graph(ui: &mut Ui, points: &[Point]) -> Option<String> {
+pub(super) fn intro(ui: &mut Ui, eyebrow: &str, title: &str, text: &str) {
+    ui.label(
+        RichText::new(eyebrow)
+            .size(10.)
+            .color(palette(ui).rose)
+            .strong(),
+    );
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.;
+        ui.label(RichText::new(title).size(32.).strong());
+        ui.label(RichText::new(".").size(32.).color(palette(ui).rose));
+    });
+    ui.label(RichText::new(text).size(12.).color(palette(ui).sub));
+    ui.add_space(7.);
+}
+
+fn graph(ui: &mut Ui, points: &[Point], metric: Sort) -> Option<String> {
     let mut drill = None;
-    let (outer, _) = ui.allocate_exact_size(vec2(ui.available_width(), 230.), Sense::hover());
+    let height = (ui.ctx().content_rect().height() - 555.).clamp(220., 470.);
+    let (outer, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let plot = Rect::from_min_max(outer.min + vec2(57., 18.), outer.max - vec2(36., 34.));
     let p = ui.painter();
-    p.rect_filled(outer, 9, palette(ui).card);
     let max = points
         .iter()
         .filter_map(|pt| pt.mean)
         .fold(0., f64::max)
         .max(0.01)
-        * 1.1;
+        * 1.15;
     for i in 0..=4 {
         let y = plot.bottom() - i as f32 * plot.height() / 4.;
-        p.line_segment(
-            [pos2(plot.left(), y), pos2(plot.right(), y)],
-            Stroke::new(1., palette(ui).line),
-        );
+        p.extend(egui::Shape::dashed_line(
+            &[pos2(plot.left(), y), pos2(plot.right(), y)],
+            Stroke::new(1.2, palette(ui).line),
+            5.,
+            7.,
+        ));
         p.text(
             pos2(plot.left() - 8., y),
             Align2::RIGHT_CENTER,
             format!("{:.1}", max * f64::from(i) / 4.),
-            FontId::proportional(11.),
+            FontId::proportional(14.),
             palette(ui).sub,
         );
     }
@@ -35,7 +54,7 @@ fn graph(ui: &mut Ui, points: &[Point]) -> Option<String> {
     let mut last = None;
     let interval = (68. / step).ceil().max(1.) as usize;
     let mut hover = None;
-    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let pointer = response.hover_pos();
     for (idx, point) in points.iter().enumerate() {
         let x = if points.len() == 1 {
             plot.center().x
@@ -47,7 +66,7 @@ fn graph(ui: &mut Ui, points: &[Point]) -> Option<String> {
                 pos2(x, plot.bottom() + 16.),
                 Align2::CENTER_CENTER,
                 &point.label,
-                FontId::proportional(12.),
+                FontId::proportional(14.),
                 palette(ui).sub,
             );
         }
@@ -57,61 +76,63 @@ fn graph(ui: &mut Ui, points: &[Point]) -> Option<String> {
         };
         let pt = pos2(x, plot.bottom() - plot.height() * (value / max) as f32);
         if let Some(prev) = last {
-            p.line_segment([prev, pt], Stroke::new(2.6, palette(ui).rose));
+            p.line_segment([prev, pt], Stroke::new(4., palette(ui).rose));
         }
-        p.circle_filled(pt, (step * 0.3).clamp(2., 5.), palette(ui).rose);
+        p.circle_filled(pt, (step * 0.3).clamp(2., 6.), palette(ui).rose);
         last = Some(pt);
         let hit = Rect::from_center_size(
             pos2(x, plot.center().y),
-            vec2(step.clamp(1., 40.), plot.height() + 12.),
+            vec2(step.clamp(1., 128.), plot.height() + 12.),
         );
         if pointer.is_some_and(|v| hit.contains(v)) {
             p.circle_filled(pt, 6., palette(ui).text);
-            hover = Some((idx, hit));
+            hover = Some((point, value));
         }
     }
-    if let Some((i, hit)) = hover {
-        let pt = &points[i];
-        if ui
-            .interact(hit, ui.scope_id().with("chart-point"), Sense::click())
+    if let Some((point, value)) = hover {
+        let unit = match metric {
+            Sort::Stars => " ★",
+            Sort::Accuracy => "%",
+            _ => " pp",
+        };
+        if response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(format!(
-                "{}  ·  {}\n{} included, {} unavailable",
-                pt.label,
-                metric(pt.mean),
-                pt.count,
-                pt.missing
-            ))
+            .on_hover_ui(|ui| {
+                ui.label(&point.label);
+                ui.label(
+                    RichText::new(format!("{value:.4}{unit}"))
+                        .size(18.)
+                        .color(palette(ui).rose),
+                );
+                ui.label(format!(
+                    "{} included · {} unavailable",
+                    count(point.count),
+                    count(point.missing)
+                ));
+            })
             .clicked()
         {
-            drill = Some(pt.label.clone());
+            drill = Some(point.label.clone());
         }
     }
     drill
 }
 
 pub fn progression(ui: &mut Ui, a: &mut Analysis, results: &Results, ready: bool) {
-    ui.horizontal(|ui| {
-        ui.heading("Your progression");
-        if !ready {
-            ui.spinner();
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.checkbox(&mut a.full, "Full history")
-                .on_hover_text("Ignore Explore filters for this player and mode");
-        });
-    });
     ui.horizontal_wrapped(|ui| {
+        ui.colored_label(palette(ui).sub, "Metric");
         for key in [Sort::Stars, Sort::Pp, Sort::Accuracy] {
             ui.selectable_value(&mut a.metric, key, key.name());
         }
         ui.separator();
+        ui.colored_label(palette(ui).sub, "Group by");
         ui.selectable_value(&mut a.monthly, false, "Year");
         ui.selectable_value(&mut a.monthly, true, "Month");
         ui.separator();
         ui.checkbox(&mut a.unique, "Best per map + mods");
     });
     if !ready {
+        ui.spinner();
         return;
     }
     let points = &results.report.points;
@@ -119,11 +140,22 @@ pub fn progression(ui: &mut Ui, a: &mut Analysis, results: &Results, ready: bool
         ui.label("No matches in this history. Try Full history or change the player or mode.");
         return;
     }
-    let total: usize = points.iter().map(|p| p.count).sum();
-    ui.colored_label(palette(ui).sub,format!("Average {}   ·   {} plays with values   ·   UTC   ·   Select a period to explore its scores",a.metric.name().to_lowercase(),count(total)));
-    if let Some(period) = graph(ui, points) {
-        a.drill = Some(period);
-    }
+    let total: usize = points.iter().map(|p| p.count + p.missing).sum();
+    Frame::NONE.fill(palette(ui).card).stroke(Stroke::new(1.,palette(ui).line)).corner_radius(10).inner_margin(19).show(ui,|ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui|{
+            let name = match a.metric { Sort::Stars => "Average star rating", Sort::Pp => "Average PP", _ => "Average accuracy" };
+            ui.label(RichText::new(name).size(17.).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
+                ui.label(RichText::new(&results.data.engine).size(11.).color(palette(ui).rose));
+            });
+        });
+        let scope = if a.full { "Full history" } else { "Explore filters" };
+        ui.label(RichText::new(format!("{scope}   ·   {} retained plays   ·   UTC   ·   Select a period to see its scores",count(total))).size(12.).color(palette(ui).sub));
+        if let Some(period) = graph(ui, points, a.metric) {
+            a.drill = Some(period);
+        }
+    });
     ui.horizontal(|ui| {
         if ui.button("Copy progression").clicked() {
             let text = points
@@ -146,12 +178,12 @@ pub fn progression(ui: &mut Ui, a: &mut Analysis, results: &Results, ready: bool
         }
         ui.colored_label(
             palette(ui).sub,
-            "Gaps indicate periods without rated scores.",
+            "Averages use retained scores only. Gaps mark periods without usable values.",
         );
     });
     ScrollArea::vertical().id_salt("period-table").show_rows(
         ui,
-        28.,
+        30.,
         points.len(),
         |ui, visible| {
             for i in visible {

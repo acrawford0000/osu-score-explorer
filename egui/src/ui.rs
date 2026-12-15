@@ -96,6 +96,8 @@ impl Explorer {
 
 mod themes;
 pub use themes::apply as apply_theme;
+#[cfg(test)]
+pub(crate) use themes::base_theme;
 use themes::palette;
 
 fn caption(ui: &mut Ui, title: &str) {
@@ -120,21 +122,32 @@ fn brand(ui: &mut Ui) {
     let p = ui.painter();
     let center = r.left_center() + vec2(17.0, 0.0);
     p.circle_stroke(center, 15.0, Stroke::new(2.0, palette(ui).rose));
-    p.circle_stroke(center, 8.0, Stroke::new(1.5, palette(ui).rose));
-    p.circle_filled(center, 3.0, palette(ui).rose);
+    p.add(egui::Shape::closed_line(
+        (0..24)
+            .map(|i| {
+                let angle = std::f32::consts::TAU * i as f32 / 24.;
+                center
+                    + vec2(
+                        7.5 * angle.cos() + 2. * angle.sin(),
+                        4.5 * angle.sin() - 3. * angle.cos(),
+                    )
+            })
+            .collect(),
+        Stroke::new(1.8, palette(ui).rose),
+    ));
     p.text(
         r.left_center() + vec2(44.0, -8.0),
         Align2::LEFT_CENTER,
-        "Score Explorer",
+        "score explorer",
         FontId::proportional(19.0),
         palette(ui).text,
     );
     p.text(
         r.left_center() + vec2(45.0, 11.0),
         Align2::LEFT_CENTER,
-        "NATIVE  PREVIEW",
-        FontId::proportional(10.0),
-        palette(ui).rose,
+        "Y O U R   P L A Y S ,   R E D I S C O V E R E D",
+        FontId::proportional(7.5),
+        palette(ui).sub,
     );
 }
 
@@ -155,92 +168,259 @@ fn range(ui: &mut Ui, title: &str, bounds: &mut Range) {
     });
 }
 
-fn sidebar(ui: &mut Ui, f: &mut Filter, page: &mut Page) {
+#[derive(Clone, Copy)]
+enum Icon {
+    Disc,
+    Chart,
+    Target,
+    Trophy,
+    Star,
+    Check,
+    Gear,
+}
+
+impl Icon {
+    fn paint(self, p: &egui::Painter, center: egui::Pos2, color: Color32) {
+        let stroke = Stroke::new(1.4, color);
+        let at = |x, y| center + vec2(x, y);
+        let line = |points: &[(f32, f32)]| {
+            p.add(egui::Shape::line(
+                points.iter().map(|&(x, y)| at(x, y)).collect(),
+                stroke,
+            ));
+        };
+        match self {
+            Self::Disc | Self::Target => {
+                p.circle_stroke(center, 7.5, stroke);
+                p.circle_stroke(center, 2., stroke);
+                if matches!(self, Self::Target) {
+                    p.circle_stroke(center, 4.7, stroke);
+                } else {
+                    line(&[(-5., 0.), (-4., -2.), (-3., -3.)]);
+                    line(&[(5., 0.), (4., 2.), (3., 3.)]);
+                }
+            }
+            Self::Chart => {
+                line(&[(-8., 4.), (-3., -1.), (1., 2.), (7., -5.)]);
+                line(&[(2., -5.), (7., -5.), (7., 0.)]);
+            }
+            Self::Trophy => {
+                line(&[
+                    (-4., -7.),
+                    (4., -7.),
+                    (4., -2.),
+                    (3., 1.),
+                    (0., 3.),
+                    (-3., 1.),
+                    (-4., -2.),
+                    (-4., -7.),
+                ]);
+                line(&[(-4., -5.), (-7., -5.), (-7., -2.), (-4., 0.)]);
+                line(&[(4., -5.), (7., -5.), (7., -2.), (4., 0.)]);
+                line(&[(0., 3.), (0., 7.)]);
+                line(&[(-4., 7.), (4., 7.)]);
+            }
+            Self::Check => line(&[(-6., 0.), (-2., 4.), (6., -5.)]),
+            Self::Gear | Self::Star => {
+                let count = if matches!(self, Self::Gear) { 16 } else { 10 };
+                let inner = if matches!(self, Self::Gear) {
+                    p.circle_stroke(center, 2.5, stroke);
+                    5.7
+                } else {
+                    4.
+                };
+                let points = (0..count)
+                    .map(|i| {
+                        let angle = std::f32::consts::TAU * i as f32 / count as f32;
+                        center
+                            + vec2(angle.sin(), -angle.cos()) * if i % 2 == 0 { 8. } else { inner }
+                    })
+                    .collect();
+                p.add(egui::Shape::closed_line(points, stroke));
+            }
+        }
+    }
+}
+
+fn navigation(
+    ui: &mut Ui,
+    name: &str,
+    icon: Icon,
+    selected: bool,
+    height: f32,
+    badge: Option<usize>,
+) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, name));
+    let p = ui.painter();
+    let c = palette(ui);
+    if selected || response.hovered() || response.has_focus() {
+        p.rect_filled(
+            rect,
+            7,
+            if selected {
+                ui.visuals().selection.bg_fill
+            } else {
+                c.card
+            },
+        );
+    }
+    let color = if selected { c.rose } else { c.sub };
+    icon.paint(p, rect.left_center() + vec2(21., 0.), color);
+    p.text(
+        rect.left_center() + vec2(42., 0.),
+        Align2::LEFT_CENTER,
+        name,
+        FontId::proportional(13.),
+        if selected { c.rose } else { c.text },
+    );
+    if let Some(n) = badge {
+        let area = Rect::from_center_size(rect.right_center() - vec2(27., 0.), vec2(47., 19.));
+        p.rect_filled(area, 4, c.rose.gamma_multiply(0.12));
+        p.text(
+            area.center(),
+            Align2::CENTER_CENTER,
+            count(n),
+            FontId::proportional(10.),
+            c.rose,
+        );
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+fn sidebar(ui: &mut Ui, f: &mut Filter, page: &mut Page, catalog: Option<&Catalog>, playing: bool) {
+    let height = ui.clip_rect().height();
+    let row = ((height - 285.) / 10.).clamp(30., 42.);
+    let compact = height < 760.;
+    ui.spacing_mut().item_spacing.y = 4.;
+    ui.add_space(if compact { 2. } else { 18. });
     brand(ui);
+    ui.add_space(if compact { 10. } else { 24. });
+    caption(ui, "L I B R A R Y");
     ui.add_space(5.);
-    ui.spacing_mut().interact_size.y = 22.;
-    ui.spacing_mut().button_padding.y = 3.;
-    ui.spacing_mut().item_spacing.y = 2.;
-    caption(ui, "LIBRARY");
-    for (tab, name) in [
-        (Page::Explore, "Explore scores"),
-        (Page::Progression, "Progression"),
-        (Page::Retry, "Retry list"),
-        (Page::Compare, "Compare players"),
-        (Page::Settings, "Library & settings"),
+    for (tab, name, icon) in [
+        (Page::Explore, "Explore scores", Icon::Disc),
+        (Page::Progression, "Progression", Icon::Chart),
+        (Page::Retry, "Retry list", Icon::Target),
+        (Page::Compare, "Compare players", Icon::Trophy),
     ] {
-        if ui
-            .add(
-                Button::selectable(
-                    tab == *page,
-                    RichText::new(name).color(if tab == *page {
-                        palette(ui).rose
-                    } else {
-                        palette(ui).text
-                    }),
-                )
-                .min_size(vec2(ui.available_width(), 26.)),
-            )
-            .clicked()
-        {
+        let badge = catalog
+            .filter(|_| tab == Page::Explore)
+            .map(|d| d.plays.len());
+        if navigation(ui, name, icon, tab == *page, row, badge) {
             *page = tab;
             if tab == Page::Explore {
                 f.preset = Preset::All;
             }
         }
     }
-    if matches!(page, Page::Settings | Page::Compare | Page::Retry) {
-        ui.add_space(12.);
-        ui.separator();
-        ui.add_space(9.);
-        ui.colored_label(palette(ui).sub,match page {
-            Page::Retry=>"Suggestions use recent form and the full history for this player and mode.",
-            Page::Compare=>"Compare compatible plays across the full library, independent of Explore filters.",
-            _=>"Manage libraries, imports, calculations and replay preferences here."
-        });
-        return;
-    }
-    ui.add_space(6.);
-    caption(ui, "DISCOVER");
-    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.add_space(if compact { 12. } else { 25. });
+    caption(ui, "D I S C O V E R");
+    ui.add_space(5.);
     for preset in Preset::ALL.into_iter().skip(1) {
-        let on = f.preset == preset;
-        let label = RichText::new(preset.name()).size(14.0).color(if on {
-            palette(ui).rose
-        } else {
-            palette(ui).text
-        });
-        let button = Button::selectable(on, label)
-            .frame_when_inactive(on)
-            .corner_radius(6)
-            .min_size(vec2(ui.available_width(), 24.0));
-        if ui.add(button).clicked() {
+        let icon = match preset {
+            Preset::All => Icon::Disc,
+            Preset::OneMiss | Preset::Combo => Icon::Target,
+            Preset::AlmostSs => Icon::Star,
+            Preset::Fc => Icon::Trophy,
+            Preset::Ss => Icon::Check,
+        };
+        if navigation(
+            ui,
+            preset.name(),
+            icon,
+            *page == Page::Explore && f.preset == preset,
+            row - 3.,
+            None,
+        ) {
             *page = Page::Explore;
             f.preset = preset;
         }
     }
-    ui.add_space(4.);
+
+    let show_audio = !compact && !playing;
+    let reserve = row + if show_audio { 147. } else { 73. };
+    ui.add_space((ui.clip_rect().bottom() - ui.cursor().top() - reserve).max(9.));
+    if show_audio {
+        Frame::NONE
+            .fill(palette(ui).card)
+            .stroke(Stroke::new(1., palette(ui).line))
+            .corner_radius(8)
+            .inner_margin(12)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.colored_label(palette(ui).rose, "♪");
+                    ui.strong("Your soundtrack");
+                });
+                ui.label(
+                    RichText::new("Play a song from score details")
+                        .size(11.)
+                        .color(palette(ui).sub),
+                );
+            });
+        ui.add_space(10.);
+    }
+    if let Some(data) = catalog {
+        let warnings = data.warnings.len();
+        let (color, message) = if warnings > 0 {
+            (palette(ui).gold, format!("●   {warnings} import notices"))
+        } else {
+            (palette(ui).mint, "●   Local library ready".to_owned())
+        };
+        if ui
+            .add(egui::Button::new(RichText::new(message).size(11.).color(color)).frame(false))
+            .on_hover_text("Open library information")
+            .clicked()
+        {
+            *page = Page::Settings;
+        }
+    }
     ui.separator();
-    ui.add_space(4.);
-    caption(ui, "SCORE SOURCES");
+    if navigation(
+        ui,
+        "Library & settings",
+        Icon::Gear,
+        *page == Page::Settings,
+        row,
+        None,
+    ) {
+        *page = Page::Settings;
+    }
+    ui.label(
+        RichText::new(concat!("EGUI  PREVIEW     ", env!("CARGO_PKG_VERSION")))
+            .size(10.)
+            .color(palette(ui).sub),
+    );
+}
+
+fn sources(ui: &mut Ui, f: &mut Filter) {
     ui.horizontal(|ui| {
+        ui.label(RichText::new("Score sources").color(palette(ui).sub));
         ui.checkbox(&mut f.stable, "stable");
-        ui.add_space(12.0);
         ui.checkbox(&mut f.lazer, "lazer");
     });
-    ui.add_space(6.0);
-    range(ui, "Stars", &mut f.stars);
-    ui.add_space(3.0);
-    range(ui, "PP", &mut f.pp);
-    ui.add_space(3.0);
-    range(ui, "Accuracy (%)", &mut f.accuracy);
-    ui.add_space(5.);
-    if ui
-        .add_sized([ui.available_width(), 32.0], Button::new("Reset filters"))
-        .clicked()
-    {
-        *f = Filter::default();
-    }
+}
+
+fn filters(ui: &mut Ui, f: &mut Filter) {
+    Frame::NONE
+        .fill(palette(ui).card)
+        .stroke(Stroke::new(1., palette(ui).line))
+        .inner_margin(12)
+        .corner_radius(8)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.columns(3, |cols| {
+                range(&mut cols[0], "Stars", &mut f.stars);
+                range(&mut cols[1], "PP", &mut f.pp);
+                range(&mut cols[2], "Accuracy (%)", &mut f.accuracy);
+            });
+            sources(ui, f);
+            advanced(ui, &mut f.extra);
+        });
 }
 
 fn picker(
@@ -299,7 +479,11 @@ fn choices(
             let search = ui
                 .add(
                     TextEdit::singleline(value)
-                        .hint_text("Search songs, artists, mappers…    Ctrl+F")
+                        .hint_text(if cfg!(target_os = "macos") {
+                            "Search songs, artists, difficulties, mappers…    Cmd+F"
+                        } else {
+                            "Search songs, artists, difficulties, mappers…    Ctrl+F"
+                        })
                         .desired_width(width - 26.)
                         .margin(Margin::symmetric(11, 8)),
                 )
@@ -333,39 +517,146 @@ fn choices(
     });
 }
 
+fn sort_controls(ui: &mut Ui, f: &mut Filter) {
+    ui.separator();
+    if ui
+        .button(if f.ascending { "↑" } else { "↓" })
+        .on_hover_text(if f.ascending {
+            "Ascending"
+        } else {
+            "Descending"
+        })
+        .clicked()
+    {
+        f.ascending = !f.ascending;
+    }
+    ComboBox::from_id_salt("sort")
+        .selected_text(f.sort.name())
+        .width(99.)
+        .show_ui(ui, |ui| {
+            for key in Sort::ALL {
+                ui.selectable_value(&mut f.sort, key, key.name());
+            }
+        })
+        .response
+        .on_hover_text("Sort scores by");
+    ui.colored_label(palette(ui).sub, "Sort by");
+}
+
+fn filter_chips(ui: &mut Ui, f: &mut Filter) {
+    let x = &mut f.extra;
+    ui.horizontal_wrapped(|ui| {
+        let close = |ui: &mut Ui, label: &str| {
+            ui.add(
+                Button::new(format!("{label}   ×"))
+                    .truncate()
+                    .min_size(vec2(0., 26.)),
+            )
+            .on_hover_text(format!("Remove {label}"))
+            .clicked()
+        };
+        if f.preset != Preset::All && close(ui, f.preset.name()) {
+            f.preset = Preset::All;
+        }
+        if !f.stable && close(ui, "No stable") {
+            f.stable = true;
+        }
+        if !f.lazer && close(ui, "No lazer") {
+            f.lazer = true;
+        }
+        for (value, name) in [
+            (&mut f.stars.min, "Min stars"),
+            (&mut f.stars.max, "Max stars"),
+            (&mut f.pp.min, "Min PP"),
+            (&mut f.pp.max, "Max PP"),
+            (&mut f.accuracy.min, "Min accuracy"),
+            (&mut f.accuracy.max, "Max accuracy"),
+            (&mut x.from, "From"),
+            (&mut x.to, "Through"),
+            (&mut x.misses, "Max misses"),
+            (&mut x.imperfect, "Max non-300s"),
+            (&mut x.exclude, "Without"),
+        ] {
+            if !value.trim().is_empty() && close(ui, &format!("{name} {value}")) {
+                value.clear();
+            }
+        }
+        if !x.mods.is_empty() && close(ui, &format!("{:?} {}", x.policy, x.mods)) {
+            x.mods.clear();
+        }
+        if x.best && close(ui, "Best per map") {
+            x.best = false;
+        }
+        if x.cleared != Cleared::Show
+            && close(
+                ui,
+                if x.cleared == Cleared::Same {
+                    "Hide later FCs · same mods"
+                } else {
+                    "Hide later FCs · any mods"
+                },
+            )
+        {
+            x.cleared = Cleared::Show;
+        }
+    });
+}
+
 fn toolbar(ui: &mut Ui, results: &Results, f: &mut Filter, pending: bool) {
+    if f.preset != Preset::All || f.has_criteria() {
+        filter_chips(ui, f);
+    }
+    let note = match f.preset {
+        Preset::AlmostSs => {
+            let max = f.extra.imperfect.trim().parse::<u64>().unwrap_or(1);
+            let range = if max == 1 { "one non-perfect judgment".to_owned() } else { format!("1–{max} non-perfect judgments") };
+            Some(format!("SS chokes have {range} and fall short of SS. Change Max non-300s in Filters to include more."))
+        },
+        Preset::Combo => Some("Combo chokes have no misses and a combo below the map’s maximum. A slider break can cause this in standard.".to_owned()),
+        _=> None
+    };
+    if let Some(message) = note {
+        Frame::NONE
+            .fill(palette(ui).sidebar)
+            .stroke(Stroke::new(1., palette(ui).line))
+            .inner_margin(12)
+            .corner_radius(7)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.colored_label(palette(ui).rose, "●");
+                    ui.label(RichText::new(message).size(12.).color(palette(ui).sub));
+                });
+            });
+    }
     ui.horizontal(|ui| {
-        ui.label(RichText::new(f.preset.name()).size(23.0).strong());
-        ui.label(
-            RichText::new(count(results.rows.len()))
-                .size(17.0)
-                .color(palette(ui).rose),
-        );
+        ui.strong(count(results.rows.len()));
+        let description = if f.preset == Preset::All {
+            "plays".to_owned()
+        } else {
+            f.preset.name().to_lowercase()
+        };
+        ui.colored_label(palette(ui).sub, description);
         if pending {
             ui.spinner();
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .button(if f.ascending {
-                    "Ascending"
-                } else {
-                    "Descending"
-                })
-                .clicked()
-            {
-                f.ascending = !f.ascending;
+            ui.label(
+                RichText::new(format!(
+                    "{} with calculated stars",
+                    count(results.data.rated)
+                ))
+                .size(11.)
+                .color(palette(ui).sub),
+            )
+            .on_hover_text(&results.data.engine);
+            if let Some((first, last)) = results.years {
+                ui.label(
+                    RichText::new(format!("{first} — {last}     /"))
+                        .size(11.)
+                        .color(palette(ui).sub),
+                );
             }
-            ComboBox::from_id_salt("sort")
-                .selected_text(f.sort.name())
-                .width(104.0)
-                .show_ui(ui, |ui| {
-                    for key in Sort::ALL {
-                        ui.selectable_value(&mut f.sort, key, key.name());
-                    }
-                })
-                .response
-                .on_hover_text("Sort scores by");
-            ui.colored_label(palette(ui).sub, "Sort by");
         });
     });
 }
@@ -570,6 +861,18 @@ impl Explorer {
 
     fn browse(&mut self, ui: &mut Ui) {
         if let Some(message) = &self.failure {
+            if !self.custom && !self.path.exists() {
+                insights::intro(
+                    ui,
+                    "WELCOME TO YOUR SCORE ARCHIVE",
+                    "Explore your osu! history",
+                    "Connect a stable or lazer folder to browse scores, track progress and plan retries.",
+                );
+                if ui.button("Set up library").clicked() {
+                    self.analysis.page = Page::Settings;
+                }
+                return;
+            }
             ui.heading("Could not open the library");
             ui.label(message);
             ui.colored_label(palette(ui).sub, self.path.display().to_string());
@@ -585,6 +888,17 @@ impl Explorer {
             });
             return;
         };
+        if self.analysis.page == Page::Progression && self.analysis.drill.is_none() {
+            insights::intro(
+                ui,
+                "THE LONG GAME",
+                "Your progression",
+                "See how your retained score history changes over time.",
+            );
+            ui.add_enabled_ui(!self.analysis.full, |ui| sources(ui, &mut self.filter));
+            ui.checkbox(&mut self.analysis.full, "Full history")
+                .on_hover_text("Ignore Explore filters for this player and mode");
+        }
         choices(
             ui,
             &r.data,
@@ -650,14 +964,26 @@ impl Explorer {
             Page::Explore | Page::Settings => {}
         }
         if self.analysis.drill.is_none() {
-            toolbar(ui, r, &mut self.filter, self.pending);
             ui.horizontal_wrapped(|ui| {
-                let title = if self.filter.extra == Advanced::default() {
+                let title = if !self.filter.has_criteria() {
                     "Filters"
                 } else {
                     "Filters •"
                 };
                 ui.toggle_value(&mut self.desk.advanced, title);
+                if ui
+                    .button("Reset filters")
+                    .on_hover_text("Keep the player, mode and sort order")
+                    .clicked()
+                {
+                    self.filter = Filter {
+                        account: self.filter.account,
+                        mode: self.filter.mode,
+                        sort: self.filter.sort,
+                        ascending: self.filter.ascending,
+                        ..Default::default()
+                    };
+                }
                 search_menu(
                     ui,
                     &mut self.filter,
@@ -673,11 +999,16 @@ impl Explorer {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.selectable_value(&mut self.prefs.cards, true, "Cards");
                     ui.selectable_value(&mut self.prefs.cards, false, "Table");
+                    sort_controls(ui, &mut self.filter);
                 });
             });
             if self.desk.advanced {
-                advanced(ui, &mut self.filter.extra);
+                ScrollArea::vertical()
+                    .id_salt("filters")
+                    .max_height(250.)
+                    .show(ui, |ui| filters(ui, &mut self.filter));
             }
+            toolbar(ui, r, &mut self.filter, self.pending);
         }
         if let Some(error) = &r.error {
             ui.colored_label(palette(ui).gold, error);
@@ -686,6 +1017,9 @@ impl Explorer {
         } else if r.rows.is_empty() {
             ui.label("No matching scores. Try a different search or reset the filters.");
         } else if self.prefs.cards {
+            if let Some(progress) = self.media.online_progress() {
+                ui.colored_label(palette(ui).sub, progress);
+            }
             self.desk.art.scroll_top = self.scroll_to.take().is_some();
             if let Some(i) = self.desk.art.show(
                 ui,
@@ -763,16 +1097,22 @@ impl Explorer {
         let before = (self.filter.clone(), self.analysis.clone());
         let prefs_before = (self.romanized, self.prefs.cards, self.prefs.theme);
         Panel::left("navigation")
-            .exact_size(232.)
+            .exact_size(238.)
             .resizable(false)
             .frame(
                 Frame::NONE
                     .fill(palette(ui).sidebar)
-                    .inner_margin(Margin::symmetric(19, 12)),
+                    .inner_margin(Margin::symmetric(18, 12)),
             )
             .show(ui, |ui| {
                 ScrollArea::vertical().id_salt("nav").show(ui, |ui| {
-                    sidebar(ui, &mut self.filter, &mut self.analysis.page);
+                    sidebar(
+                        ui,
+                        &mut self.filter,
+                        &mut self.analysis.page,
+                        self.results.as_ref().map(|r| r.data.as_ref()),
+                        self.media.playing(),
+                    );
                 });
             });
         if before.1.page != self.analysis.page {
@@ -841,11 +1181,29 @@ impl Explorer {
                 });
             });
         egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(palette(ui).bg).inner_margin(16))
+            .frame(Frame::NONE.fill(palette(ui).bg).inner_margin(Margin::symmetric(if ui.available_width()>1250. { 36 } else { 20 },16)))
             .show(ui, |ui| {
                 if self.analysis.page == Page::Settings {
                     ScrollArea::vertical().id_salt("settings").show(ui, |ui| {
-                        themes::choose(ui, &mut self.prefs.theme);
+                        insights::intro(ui,"YOUR COLLECTION","Library & settings","Manage your local scores, display preferences and replay actions.");
+                        Frame::NONE.fill(palette(ui).card).stroke(Stroke::new(1.,palette(ui).line)).inner_margin(14).corner_radius(8).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong(concat!("egui-v",env!("CARGO_PKG_VERSION")));
+                                ui.hyperlink_to("Check for egui updates ↗", "https://github.com/acrawford0000/osu-score-explorer/releases?q=egui");
+                            });
+                            ui.label(RichText::new("Download new egui previews manually. The desktop updater follows the Tauri release channel.").color(palette(ui).sub));
+                            themes::choose(ui, &mut self.prefs.theme);
+                        });
+                        if let Some(r) = &self.results {
+                            if !r.data.warnings.is_empty() {
+                                ui.heading("Import notices");
+                                for message in &r.data.warnings {
+                                    ui.colored_label(palette(ui).gold,message);
+                                }
+                            }
+                            ui.label(RichText::new(format!("{} scores   ·   {} players   ·   {} with calculated stars   ·   {}",count(r.data.plays.len()), count(r.data.players.len()), count(r.data.rated),r.data.engine)).color(palette(ui).sub));
+                        }
                         self.import_controls(ui, busy || self.pending);
                         ui.separator();
                         let player = self

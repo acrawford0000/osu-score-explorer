@@ -1,10 +1,12 @@
 # Score Explorer native preview
 
-The `egui` branch is a Windows x64 preview. It shares the Rust importers, calculators and replay checks with Score Explorer. The interface runs without a WebView.
+The `egui` branch targets Windows, Linux and macOS desktops. It shares the Rust importers, calculators and replay checks with Score Explorer. The interface runs without a WebView.
 
 ## Try it
 
-Open **Score Explorer.exe** from the native preview folder. Leave **Score Explorer.runtime** beside it for lazer imports. The reader runs only when needed.
+Extract the egui preview for your platform. Launch **Score Explorer egui.exe** on Windows or `./score-explorer-egui` from the extracted folder on Linux or macOS. Keep **Score Explorer.runtime** in its original location for lazer imports. The reader runs only when needed.
+
+A fresh install starts with **Set up library**. To use existing scores or import new ones, follow these steps.
 
 1. Browse your installed Score Explorer library in **Read only** mode. You can also pass a specific `library.sqlite` path when launching the executable.
 2. To import scores or change account links, open **Library & settings**. Choose **Copy saved library** to start with your current index or **Create empty native library** to start fresh.
@@ -15,7 +17,7 @@ The copy includes committed scores, source folders, calculator selection and acc
 
 ## Bringing your settings over
 
-The first normal launch on Windows reads the installed Tauri profile using a temporary in-memory copy. It imports the current search and filters, saved searches, theme, view, title language, progression metric, volume, replay preferences and beatmap download folder. Retry lists keep their order, notes, completion marks, dismissed maps, star caps and mod choices for each player and mode. A pin stays visible even when its score is unavailable.
+Automatic import from the installed WebView profile is specific to Windows. The first normal launch on Windows reads the installed Tauri profile using a temporary in-memory copy. It imports the current search and filters, saved searches, theme, view, title language, progression metric, volume, replay preferences and beatmap download folder. Retry lists keep their order, notes, completion marks, dismissed maps, star caps and mod choices for each player and mode. A pin stays visible even when its score is unavailable.
 
 The import runs once. Existing native settings, notes and searches take priority. The two apps then save independently, so removing a pin in the preview sticks. For a later transfer, open **Library & settings → Import from the installed Tauri app**.
 
@@ -27,34 +29,41 @@ To reuse an encrypted Windows connection, choose **Use saved Tauri connection** 
 
 ## Everyday controls
 
-- **Explore scores** restores your view. Choose **Table** for lower memory use or **Cards** for artwork and replay buttons. Select a row, then **Attempts, replay & more** for playback, replay export, pinning and attempt comparisons. Ctrl+F searches both title spellings.
+- In **Library & settings → Appearance**, choose one of nine themes by its name and color swatches. The change applies immediately and persists on normal launches.
+- **Explore scores** restores your view. Choose **Table** for lower memory use or **Cards** for artwork and replay buttons. Select a row, then **Attempts, replay & more** for playback, replay export, pinning and attempt comparisons. Ctrl+F searches both title spellings. Use Command instead of Ctrl on macOS.
+- Open **Filters** to choose stable or lazer, set star, PP and accuracy ranges, and adjust dates, mods, misses and other criteria. Click **×** on a filter to clear it. **Reset filters** keeps your player, mode and sort order.
+- Cards show the artist, song, difficulty, hit counts, date, accuracy and PP. For incomplete combos, the FC estimate and gain apply to that play alone.
 - Move through the table with arrow keys, Home, End, Page Up or Page Down. Hold Shift for ten pages. Ctrl+click to select plays, then open **Share** to copy them or export all matches to CSV.
 - **Progression** uses the current filters. Select a year or month to see the plays behind its average. **Full history** temporarily ignores Explore filters. **Compare players** and **Retry list** always consider the full history for their selected players and modes.
-- Launch with `--retry-list` to open the default player's osu!standard suggestions. A writable native library checks connected folders for new scores, skips automatic downloads and preserves interrupted scans.
+- Pass `--cards` or `--table` to choose a starting view, optionally with a library path. Launch with `--retry-list` to open the default player's osu!standard suggestions. A writable native library checks connected folders for new scores, skips automatic downloads and preserves interrupted scans.
 - Online replay lookup requires connecting your own osu! API application under **Library & settings**. With a connection, the native app can check visible cards for online replays. You can disconnect or forget that connection.
 
 ## Preview limits
 
-The Windows auto-updater currently distributes the Tauri build. This preview receives updates through new native builds. Update settings and pending installers stay with Tauri.
+Open **Library & settings → Check for egui updates** to see [egui releases](https://github.com/acrawford0000/osu-score-explorer/releases?q=egui). Install egui previews manually. Update settings and pending installers stay with Tauri.
 
-On Windows, the writable index is in `%LOCALAPPDATA%\dev.score-explorer.native`. Native preferences and saved retries are in `%LOCALAPPDATA%\dev.score-explorer.egui`. Passing a SQLite file on the command line skips automatic migration and uses session-only settings and retries.
+**Import notices** in **Library & settings** shows warnings retained in the library across reloads. Linux and macOS connections to the osu! API last for the session. Only Windows can save encrypted connections or reuse an installed Tauri connection.
+
+On Windows, the writable index is in `%LOCALAPPDATA%\dev.score-explorer.native`. Native preferences and saved retries are in `%LOCALAPPDATA%\dev.score-explorer.egui`. The same two directory names are under `$XDG_DATA_HOME` (normally `~/.local/share`) on Linux and `~/Library/Application Support` on macOS. Passing a SQLite file on the command line skips automatic migration and uses session-only settings and retries.
 
 ## Build and test
 
-Use Rust with the MSVC toolchain and Visual Studio C++ Build Tools. Run from the repository root.
+Use Rust 1.95 or newer. On Windows, use the MSVC toolchain and Visual Studio C++ Build Tools. On macOS, use Xcode Command Line Tools. For Ubuntu, install the native desktop dependencies listed in [the build workflow](../.github/workflows/native-desktop.yml). Run from the repository root.
 
 ```powershell
 cargo build --manifest-path egui/Cargo.toml --locked --release
 ```
 
-For lazer, use a Windows x64 Node installation and the project's runtime preparation script. Start with a fresh output folder so earlier files cannot be mixed into the bundle.
+The Linux and macOS builds use a platform-native Node executable named `node` and matching Realm binaries. Keep the reader and its dependencies together. Run the packaged executable with `--smoke-test` on a graphical desktop to render a single frame with session-only defaults and exit without opening any saved profile.
+
+For Windows lazer packaging, use a Windows x64 Node installation and the project's runtime preparation script. Start with a fresh output folder so earlier files cannot be mixed into the bundle.
 
 ```powershell
 npm ci --prefix runtime
 Copy-Item -LiteralPath (Get-Command node.exe).Source -Destination runtime/node.exe
 npm run release:prepare
 New-Item -ItemType Directory -Path egui/target/native-preview -ErrorAction Stop
-Copy-Item -LiteralPath egui/target/release/score-explorer-egui.exe -Destination 'egui/target/native-preview/Score Explorer.exe'
+Copy-Item -LiteralPath egui/target/release/score-explorer-egui.exe -Destination 'egui/target/native-preview/Score Explorer egui.exe'
 Copy-Item -LiteralPath src-tauri/release-runtime -Destination 'egui/target/native-preview/Score Explorer.runtime' -Recurse
 ```
 

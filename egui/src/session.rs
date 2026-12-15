@@ -17,6 +17,7 @@ use std::{
 pub struct Results {
     pub data: Arc<Catalog>,
     pub rows: Vec<usize>,
+    pub years: Option<(u16, u16)>,
     pub error: Option<String>,
     pub report: Report,
     pub account: Option<usize>,
@@ -71,7 +72,13 @@ impl Worker {
                                     Ok((rows, report)) => (rows, report, None),
                                     Err(message) => (vec![], Report::default(), Some(message)),
                                 };
+                            let years = rows
+                                .iter()
+                                .filter_map(|&i| data.plays[i].date.get(..4)?.parse::<u16>().ok())
+                                .map(|year| (year, year))
+                                .reduce(|(lo, hi), (year, _)| (lo.min(year), hi.max(year)));
                             Ok(Results {
+                                years,
                                 data: Arc::clone(data),
                                 rows,
                                 report,
@@ -95,6 +102,7 @@ impl Worker {
 pub struct Explorer {
     pub path: PathBuf,
     pub custom: bool,
+    pub smoke_test: bool,
     pub startup_retry: Option<bool>,
     pub prefs: Preferences,
     pub analysis: Analysis,
@@ -156,6 +164,7 @@ impl Explorer {
             media,
             retries,
             custom,
+            smoke_test: false,
             startup_retry: (!custom && prefs.native).then_some(retry),
             desk: crate::ui::Desk::restore(
                 !custom && prefs.migration.is_some(),
@@ -291,6 +300,9 @@ impl Explorer {
 impl eframe::App for Explorer {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
+        if self.smoke_test {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_preferences();

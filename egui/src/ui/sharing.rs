@@ -163,7 +163,11 @@ impl Sharing {
                 format!("Share ({})", self.marked.len())
             },
             |ui| {
-                ui.weak("Ctrl+click rows or cards to select.");
+                ui.weak(if cfg!(target_os = "macos") {
+                    "Cmd+click rows or cards to select."
+                } else {
+                    "Ctrl+click rows or cards to select."
+                });
                 let visible = ui.button("Copy visible scores").clicked();
                 let selected = !self.marked.is_empty() && ui.button("Copy selection").clicked();
                 let resume = self.copied != 0 && ui.button("Copy next part").clicked();

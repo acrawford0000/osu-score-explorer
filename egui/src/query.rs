@@ -18,9 +18,9 @@ impl Preset {
         Self::All,
         Self::OneMiss,
         Self::AlmostSs,
-        Self::Combo,
         Self::Fc,
         Self::Ss,
+        Self::Combo,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -172,6 +172,17 @@ pub struct Filter {
     pub pp: Range,
     pub accuracy: Range,
 }
+impl Filter {
+    pub fn has_criteria(&self) -> bool {
+        self.extra != Advanced::default()
+            || self.stars != Range::default()
+            || self.pp != Range::default()
+            || self.accuracy != Range::default()
+            || !self.stable
+            || !self.lazer
+    }
+}
+
 impl Default for Filter {
     fn default() -> Self {
         Self {

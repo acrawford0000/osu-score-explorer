@@ -307,7 +307,10 @@ impl Media {
                     let service = self.service();
                     match self.cache_path() {
                         Ok(cache) => self.start(&ctx, move || {
-                            if forget {
+                            if !cfg!(windows) {
+                                service.disconnect();
+                                Ok(Done::Api(api_settings::State::default()))
+                            } else if forget {
                                 api_settings::forget(&cache, &service).map(Done::Api)
                             } else {
                                 api_settings::disconnect(&cache, &service).map(Done::Api)
