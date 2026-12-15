@@ -863,6 +863,9 @@
   }
   let apiSaved = $state(false),
     savedApiClientId = $state('');
+  let canReuseApiSecret = $derived(
+    apiSaved && !!savedApiClientId && apiClientId.trim() === savedApiClientId,
+  );
   function applyApiState(state: ApiConnection) {
     onlineConnected = state.connected;
     apiSaved = state.saved;
@@ -2294,7 +2297,7 @@
                   aria-label="osu API client secret"
                   type="password"
                   bind:value={apiClientSecret}
-                  placeholder={apiSaved && apiClientId.trim() === savedApiClientId
+                  placeholder={canReuseApiSecret
                     ? 'Saved client secret'
                     : 'Paste your client secret'}
                   autocomplete="off"
@@ -2308,8 +2311,7 @@
                 disabled={!isDesktop ||
                   onlineConnecting ||
                   !apiClientId.trim() ||
-                  (!apiClientSecret.trim() &&
-                    !(apiSaved && apiClientId.trim() === savedApiClientId))}
+                  (!apiClientSecret.trim() && !canReuseApiSecret)}
                 onclick={connectReplays}
                 >{onlineConnecting
                   ? 'Connecting…'
@@ -2334,11 +2336,19 @@
                 : 'Not connected. Local features work without an API connection.'}
             </p>
             <p class="muted">
-              {apiSaved
-                ? onlineConnected
-                  ? 'Details saved securely for this Windows account. Reconnects automatically when you reopen the app, including after an update.'
-                  : 'Saved details are available. Connect to enable automatic reconnection.'
-                : 'After a successful connection, details are encrypted and saved for this Windows account across app versions.'}
+              {#if onlineConnected && apiSaved}
+                Details saved securely for this user account. The app reconnects automatically when
+                you reopen it, including after an update.
+              {:else if onlineConnected}
+                This connection ends when you close the app. Your new details were not saved.
+              {:else if apiSaved && savedApiClientId}
+                Saved details are available. Connect to enable automatic reconnection.
+              {:else if apiSaved}
+                Unlock secure storage and reopen the app to use saved details.
+              {:else}
+                After you connect, the app uses your operating system’s secure storage to remember
+                your details when available.
+              {/if}
             </p>
             {#if onlineWarning}<p role="status">{onlineWarning}</p>{/if}
           </section>
