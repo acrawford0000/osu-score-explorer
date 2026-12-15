@@ -37,6 +37,13 @@ pub fn manual_links(c: &Connection) -> Result<Vec<Account>, String> {
     )
 }
 pub fn resolve(c: &Connection, scores: &mut [Score]) -> Vec<Account> {
+    resolve_accounts(c, scores, true)
+}
+pub(crate) fn resolve_accounts(
+    c: &Connection,
+    scores: &mut [Score],
+    include_score_aliases: bool,
+) -> Vec<Account> {
     let profiles = crate::player_profiles::cached(c);
     // Legacy lazer imports may have looked up a reused username and assigned
     // its current holder. A score cannot belong to an account created later.
@@ -53,6 +60,9 @@ pub fn resolve(c: &Connection, scores: &mut [Score]) -> Vec<Account> {
     }
     let mut accounts: BTreeMap<u64, Account> = BTreeMap::new();
     let mut dates: HashMap<u64, String> = HashMap::new();
+    // The same set of aliases can appear on every play in a library. Keep the
+    // first spelling in encounter order without cloning it thousands of times.
+    let mut seen = HashSet::new();
     for score in scores.iter() {
         if let Some(id) = score.player_id.filter(|id| *id > 1) {
             let a = accounts.entry(id).or_insert_with(|| Account {
@@ -60,14 +70,18 @@ pub fn resolve(c: &Connection, scores: &mut [Score]) -> Vec<Account> {
                 name: score.player.clone(),
                 aliases: vec![],
             });
-            a.aliases.extend(score.player_aliases.iter().cloned());
-            a.aliases.push(score.player.clone());
+            for name in score.player_aliases.iter().chain([&score.player]) {
+                if seen.insert((id, name.as_str())) {
+                    a.aliases.push(name.clone());
+                }
+            }
             if dates.get(&id).is_none_or(|date| *date < score.date) {
                 a.name = score.player.clone();
                 dates.insert(id, score.date.clone());
             }
         }
     }
+    drop(seen);
     for profile in profiles.values() {
         let a = accounts.entry(profile.id).or_insert_with(|| Account {
             id: profile.id,
@@ -106,6 +120,10 @@ pub fn resolve(c: &Connection, scores: &mut [Score]) -> Vec<Account> {
             if ids.len() == 1 {
                 score.player_id = ids.first().copied();
             }
+        }
+        if !include_score_aliases {
+            score.player_aliases = Vec::new();
+            continue;
         }
         score.player_aliases = score
             .player_id

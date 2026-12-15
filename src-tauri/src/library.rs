@@ -116,8 +116,26 @@ pub fn db_for_inspection(path: &Path) -> Result<Connection, String> {
     db(path)
 }
 pub fn load(path: &Path) -> Result<Library, String> {
-    let c = db(path)?;
-    let artwork_ids: HashSet<String> = {
+    project_library::<false>(&db(path)?)
+}
+
+/// Open an existing Score Explorer cache without creating or upgrading it.
+/// Read the scores, account links and calculator overlay from one WAL snapshot.
+/// The native browser gets aliases once per account and queries artwork
+/// and replay records on demand. Never serialize this as a desktop Library.
+pub fn load_browser_read_only(path: &Path) -> Result<Library, String> {
+    let mut c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| format!("Cannot open the saved library: {e}"))?;
+    c.busy_timeout(std::time::Duration::from_secs(3))
+        .map_err(|e| e.to_string())?;
+    let snapshot = c.transaction().map_err(|e| e.to_string())?;
+    project_library::<true>(&snapshot)
+}
+
+fn project_library<const BROWSER: bool>(c: &Connection) -> Result<Library, String> {
+    let artwork_ids: HashSet<String> = if BROWSER {
+        HashSet::new()
+    } else {
         let mut q = c
             .prepare("SELECT DISTINCT id FROM score_artwork")
             .map_err(|e| e.to_string())?;
@@ -132,7 +150,13 @@ pub fn load(path: &Path) -> Result<Library, String> {
     let rows = q
         .query_map([], |r| r.get::<_, String>(0))
         .map_err(|e| e.to_string())?;
+    let count: i64 = c
+        .query_row("SELECT count(*) FROM scores", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
     let mut scores = Vec::new();
+    scores
+        .try_reserve_exact(usize::try_from(count).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("Cannot allocate the score library: {e}"))?;
     for r in rows {
         let mut score: Score = serde_json::from_str(&r.map_err(|e| e.to_string())?)
             .map_err(|e| format!("Cached score could not be read: {e}"))?;
@@ -150,9 +174,28 @@ pub fn load(path: &Path) -> Result<Library, String> {
             score.max_combo = None;
             score.status = "Older calculation version; rescan to rebuild".into();
         }
+        if BROWSER {
+            // Replay operations retrieve the original record by score ID.
+            score.legacy_online_id = None;
+            score.replay_hash = None;
+            score.calculation_version = String::new();
+        }
         scores.push(score);
     }
-    crate::calculators::project(&c, &mut scores)?;
+    drop(artwork_ids);
+    // A manually repaired cache may have record IDs that differ from the
+    // primary keys. Preserve the old last-record-wins rule for duplicate IDs.
+    if !scores.is_sorted_by(|a, b| a.id < b.id) {
+        scores.sort_by(|a, b| a.id.cmp(&b.id));
+        scores.dedup_by(|later, earlier| {
+            if later.id != earlier.id {
+                return false;
+            }
+            std::mem::swap(later, earlier);
+            true
+        });
+    }
+    crate::calculators::project_in_id_order::<BROWSER>(c, &mut scores)?;
     let stable_scores = scores.iter().filter(|s| s.source == "stable").count();
     let lazer_scores = scores.iter().filter(|s| s.source == "lazer").count();
     let native_lazer_scores = scores
@@ -168,86 +211,102 @@ pub fn load(path: &Path) -> Result<Library, String> {
             .collect::<Result<_, _>>()
             .map_err(|e| e.to_string())?
     };
-    let mut by_id: HashMap<String, Score> = scores
-        .into_iter()
-        .map(|mut s| {
-            s.sources = vec![s.source.clone()];
-            (s.id.clone(), s)
-        })
-        .collect();
+    // Scores already arrive in primary-key order. Merge linked attempts in
+    // place instead of allocating a second hash table of full Score records.
     let mut aliases: HashMap<u64, HashSet<String>> = HashMap::new();
+    let mut merged = HashSet::with_capacity(links.len());
+    for s in &mut scores {
+        s.sources = vec![if BROWSER {
+            std::mem::take(&mut s.source)
+        } else {
+            s.source.clone()
+        }];
+    }
     for (alias, canonical) in &links {
-        if let (Some(a), Some(s)) = (by_id.get(alias), by_id.get(canonical))
-            && let Some(id) = a.player_id
-        {
+        // Importers link directly to a canonical play. Do not hide rows
+        // behind a corrupt cycle or transfer their metadata into another alias.
+        if links.contains_key(canonical) {
+            continue;
+        }
+        let locate = |id: &str| scores.binary_search_by(|s| s.id.as_str().cmp(id));
+        let (Ok(i), Ok(j)) = (locate(alias), locate(canonical)) else {
+            continue;
+        };
+        let Ok([a, s]) = scores.get_disjoint_mut([i, j]) else {
+            continue;
+        };
+        if let Some(id) = a.player_id {
             let names = aliases.entry(id).or_default();
             names.insert(a.player.clone());
             names.insert(s.player.clone());
         }
+        s.has_artwork |= a.has_artwork;
+        s.sources.extend(std::mem::take(&mut a.sources));
+        s.sources.sort();
+        s.sources.dedup();
+        s.player_id = s.player_id.or(a.player_id);
+        if (s.title == "Unmatched beatmap"
+            || s.title.is_empty()
+            || a.title_romanized.as_deref() == Some(s.title.as_str()))
+            && !a.title.is_empty()
+            && a.title != "Unmatched beatmap"
+        {
+            s.title = std::mem::take(&mut a.title);
+        }
+        if (s.artist.is_empty() || a.artist_romanized.as_deref() == Some(s.artist.as_str()))
+            && !a.artist.is_empty()
+        {
+            s.artist = std::mem::take(&mut a.artist);
+        }
+        s.title_romanized = s
+            .title_romanized
+            .take()
+            .or_else(|| a.title_romanized.take());
+        s.artist_romanized = s
+            .artist_romanized
+            .take()
+            .or_else(|| a.artist_romanized.take());
+        merged.insert(alias.as_str());
     }
-    for (alias, canonical) in &links {
-        if !by_id.contains_key(canonical) {
+    let merged_duplicates = merged.len();
+    scores.retain(|s| !merged.contains(s.id.as_str()));
+    drop(merged);
+    drop(links);
+    for s in &mut scores {
+        s.player_aliases = s
+            .player_id
+            .and_then(|id| aliases.get(&id))
+            .map(|a| a.iter().cloned().collect())
+            .unwrap_or_default();
+        if BROWSER {
+            // resolve() includes the player's own name and returns all aliases
+            // on the account after resolving any ambiguous identities.
             continue;
         }
-        if let Some(a) = by_id.remove(alias)
-            && let Some(s) = by_id.get_mut(canonical)
-        {
-            if !s.has_artwork && a.has_artwork {
-                s.has_artwork = true;
-            }
-            s.sources.push(a.source);
-            s.sources.sort();
-            s.sources.dedup();
-            s.player_id = s.player_id.or(a.player_id);
-            if (s.title == "Unmatched beatmap"
-                || s.title.is_empty()
-                || a.title_romanized.as_deref() == Some(s.title.as_str()))
-                && !a.title.is_empty()
-                && a.title != "Unmatched beatmap"
-            {
-                s.title = a.title;
-            }
-            if (s.artist.is_empty() || a.artist_romanized.as_deref() == Some(s.artist.as_str()))
-                && !a.artist.is_empty()
-            {
-                s.artist = a.artist;
-            }
-            s.title_romanized = s.title_romanized.take().or(a.title_romanized);
-            s.artist_romanized = s.artist_romanized.take().or(a.artist_romanized);
-        }
+        s.player_aliases.push(s.player.clone());
+        s.player_aliases.sort();
+        s.player_aliases.dedup();
     }
-    let merged_duplicates = links.len();
-    let mut scores: Vec<_> = by_id
-        .into_values()
-        .map(|mut s| {
-            s.player_aliases = s
-                .player_id
-                .and_then(|id| aliases.get(&id))
-                .map(|a| a.iter().cloned().collect())
-                .unwrap_or_default();
-            s.player_aliases.push(s.player.clone());
-            s.player_aliases.sort();
-            s.player_aliases.dedup();
-            s
-        })
-        .collect();
-    scores.sort_by(|a, b| a.id.cmp(&b.id));
     let get = |k: &str| -> Option<String> {
         c.query_row("SELECT data FROM metadata WHERE key=?1", [k], |r| r.get(0))
             .optional()
             .ok()
             .flatten()
     };
-    let player_accounts = crate::players::resolve(&c, &mut scores);
+    let player_accounts = if BROWSER {
+        crate::players::resolve_accounts(c, &mut scores, false)
+    } else {
+        crate::players::resolve(c, &mut scores)
+    };
     Ok(Library {
         player_accounts,
-        game_sources: crate::sources::list(&c)?,
+        game_sources: crate::sources::list(c)?,
         scores,
         warnings: get("warnings")
             .and_then(|x| serde_json::from_str(&x).ok())
             .unwrap_or_default(),
-        calculator: crate::calculators::selected(&c),
-        engine: if crate::calculators::selected(&c) == "lazer" {
+        calculator: crate::calculators::selected(c),
+        engine: if crate::calculators::selected(c) == "lazer" {
             "Lazer 2026 rules · Rust port ba174151".into()
         } else if lazer_scores > 0 {
             "rosu-pp 4.0.1 · stable + lazer".into()
@@ -962,6 +1021,18 @@ pub(crate) fn scan_into(
 }
 pub fn artwork(path: &Path, id: &str) -> Result<Option<String>, String> {
     let c = db(path)?;
+    Ok(artwork_bytes(&c, id)?
+        .map(|(mime, bytes)| format!("data:{mime};base64,{}", STANDARD.encode(bytes))))
+}
+
+/// Return the original compressed artwork without a base64 round trip.
+pub fn artwork_read_only(path: &Path, id: &str) -> Result<Option<Vec<u8>>, String> {
+    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    Ok(artwork_bytes(&c, id)?.map(|(_, bytes)| bytes))
+}
+
+fn artwork_bytes(c: &Connection, id: &str) -> Result<Option<(&'static str, Vec<u8>)>, String> {
     let mut q=c.prepare("SELECT artwork,NULL FROM scores WHERE (id=?1 OR id IN (SELECT alias_id FROM score_links WHERE canonical_id=?1)) AND artwork IS NOT NULL UNION SELECT path,NULL FROM score_artwork WHERE id=?1 OR id IN (SELECT alias_id FROM score_links WHERE canonical_id=?1) UNION SELECT json_extract(data,'$.background'),root FROM beatmap_files WHERE present=1 AND json_extract(data,'$.background') IS NOT NULL AND hash IN (SELECT lower(json_extract(data,'$.mapHash')) FROM scores WHERE id=?1 OR id IN (SELECT alias_id FROM score_links WHERE canonical_id=?1))").map_err(|e|e.to_string())?;
     let files = q
         .query_map([id], |r| {
@@ -996,10 +1067,7 @@ pub fn artwork(path: &Path, id: &str) -> Result<Option<String>, String> {
         } else {
             continue;
         };
-        return Ok(Some(format!(
-            "data:{mime};base64,{}",
-            STANDARD.encode(bytes)
-        )));
+        return Ok(Some((mime, bytes)));
     }
     Ok(None)
 }

@@ -69,7 +69,12 @@ fn extra(c: &Connection, s: &Score) -> Option<String> {
     crate::sources::value(c, &format!("lazer-input:{}", s.id))
 }
 pub(crate) fn apply(s: &mut Score, cached: Option<&Cached>) {
-    s.calculation_version = ENGINE.into();
+    apply_result::<false>(s, cached);
+}
+fn apply_result<const BROWSER: bool>(s: &mut Score, cached: Option<&Cached>) {
+    if !BROWSER {
+        s.calculation_version = ENGINE.into();
+    }
     if let Some(result) = cached.and_then(|v| v.result.as_ref()) {
         s.pp = Some(result.pp);
         s.fc_pp = Some(result.fc_pp);
@@ -88,35 +93,48 @@ pub(crate) fn apply(s: &mut Score, cached: Option<&Cached>) {
             .unwrap_or_else(|| "Lazer calculation pending; exact installed map required".into());
     }
 }
-pub fn project(c: &Connection, scores: &mut [Score]) -> Result<(), String> {
+/// Stream results in storage order to avoid random disk reads. The in-memory
+/// scores are already sorted and unique, so a binary search replaces a second
+/// index of every cached PP result and its custom mod inputs.
+pub(crate) fn project_in_id_order<const BROWSER: bool>(
+    c: &Connection,
+    scores: &mut [Score],
+) -> Result<(), String> {
     if selected(c) != "lazer" {
         return Ok(());
     }
-    let results: HashMap<String, (String, Cached)> = {
-        let mut q = c
-            .prepare("SELECT score_id,input_key,data FROM calculator_results WHERE engine=?1")
-            .map_err(|e| e.to_string())?;
-        q.query_map([ENGINE], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })
-        .map_err(|e| e.to_string())?
-        .filter_map(|row| row.ok())
-        .filter_map(|(id, key, data)| serde_json::from_str(&data).ok().map(|v| (id, (key, v))))
-        .collect()
-    };
-    let inputs = native_inputs(c)?;
-    for s in scores {
-        let cached = if let Some((key, data)) = results.get(&s.id) {
-            let current = input(s, inputs.get(&s.id).map(String::as_str))?;
-            (key == &current).then_some(data)
-        } else {
-            None
+    debug_assert!(scores.is_sorted_by(|a, b| a.id < b.id));
+    let mut q = c
+        .prepare(
+            "SELECT r.score_id,r.input_key,r.data,m.data
+         FROM calculator_results AS r NOT INDEXED
+         LEFT JOIN metadata AS m ON m.key = 'lazer-input:' || r.score_id
+         WHERE r.engine=?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut results = q.query([ENGINE]).map_err(|e| e.to_string())?;
+    let mut applied = vec![false; scores.len()];
+    while let Some(row) = results.next().map_err(|e| e.to_string())? {
+        let id: String = row.get(0).map_err(|e| e.to_string())?;
+        let Ok(i) = scores.binary_search_by(|s| s.id.cmp(&id)) else {
+            continue;
         };
-        apply(s, cached);
+        let native: Option<String> = row.get(3).map_err(|e| e.to_string())?;
+        let current = input(&scores[i], native.as_deref())?;
+        if row.get::<_, String>(1).ok().as_ref() == Some(&current)
+            && let Some(cached) = row
+                .get::<_, String>(2)
+                .ok()
+                .and_then(|json| serde_json::from_str(&json).ok())
+        {
+            apply_result::<BROWSER>(&mut scores[i], Some(&cached));
+            applied[i] = true;
+        }
+    }
+    for (s, hit) in scores.iter_mut().zip(applied) {
+        if !hit {
+            apply_result::<BROWSER>(s, None);
+        }
     }
     Ok(())
 }

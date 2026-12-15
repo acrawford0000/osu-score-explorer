@@ -13,3 +13,5 @@ The additional Bento, Serika Dark, Nord, Catppuccin, and Paper color references 
 The bundled Windows lazer reader runtime includes Node.js and Realm dependencies. Preserve their included license files when redistributing the runtime. Node.js is distributed under its included license, and Realm JavaScript/Core under Apache-2.0, with additional third-party notices in their packages.
 
 osu! artwork and map metadata belong to their respective creators. They are read from the user's local installation and are not included in this source repository. The project is not affiliated with osu! or Monkeytype.
+
+The optional Windows preview includes [Nuklear v4.13.4](https://github.com/Immediate-Mode-UI/Nuklear/tree/f101764f7a2ec99e0db7895d148069eda96cce2b), copyright Micha Mettke, under the MIT option in `nuklear/vendor/LICENSE`. The upstream header SHA-256 is `96f1383bebb3c0a7eb167a79d3b614c1550dc280f6ba810d3a99f6f9f87409c1`. The preview uses rusty-leveldb for the in-memory preferences snapshot (MIT, see `licenses/rusty-leveldb-MIT.txt`), image for thumbnails and Rodio for local playback.

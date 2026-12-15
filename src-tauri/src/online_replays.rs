@@ -509,7 +509,16 @@ pub(crate) fn saved_bytes(
     id: &str,
     rows: &[Score],
 ) -> Result<Option<Vec<u8>>, String> {
-    schema(c)?;
+    if c.is_readonly("main").map_err(|e| e.to_string())? {
+        if !c
+            .table_exists(None, "online_replay_exports")
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(None);
+        }
+    } else {
+        schema(c)?;
+    }
     let mut q=c.prepare("SELECT path FROM online_replay_exports WHERE id=?1 OR id IN (SELECT alias_id FROM score_links WHERE canonical_id=?1)").map_err(|e|e.to_string())?;
     for file in q
         .query_map([id], |r| r.get::<_, String>(0))
