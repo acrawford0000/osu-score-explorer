@@ -4,9 +4,11 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $inputs = Get-Content "$PSScriptRoot/windows-build-inputs.json" -Raw | ConvertFrom-Json
 $runtime = Join-Path $root 'runtime'
-$node = (Get-Command node.exe -CommandType Application).Source
+$node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
 $realm = Get-Content "$runtime/node_modules/realm/package.json" -Raw | ConvertFrom-Json
-if ($realm.version -ne $inputs.realm -or (Get-FileHash -LiteralPath $node).Hash -ne $inputs.nodeSha256) {
+$nodeHash = (Get-FileHash -LiteralPath $node).Hash
+Write-Host "Selected Node SHA-256 $nodeHash and Realm $($realm.version)"
+if ($realm.version -ne $inputs.realm -or $nodeHash -ne $inputs.nodeSha256) {
     throw 'Unexpected Node.js executable or Realm version. Check the pinned Windows build inputs.'
 }
 if ((Test-Path -LiteralPath "$runtime/node.exe") -or (Test-Path -LiteralPath "$runtime/node_modules/realm/prebuilds/node/realm.node")) {

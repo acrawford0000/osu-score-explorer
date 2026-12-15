@@ -43,7 +43,11 @@ $thirdParty = @{
 foreach ($item in $thirdParty.GetEnumerator()) {
     if ((Get-CandidateHash (Join-Path $temp $item.Key)) -ne $item.Value) { throw "Unexpected $($item.Key)" }
 }
-$allowed = @('score-explorer.exe','inspect-library.exe','uninstall.exe') + @($thirdParty.Keys)
+$installerTools = @(
+    'uninstall.exe', '$PLUGINSDIR/nsDialogs.dll', '$PLUGINSDIR/nsis_tauri_utils.dll',
+    '$PLUGINSDIR/NSISdl.dll', '$PLUGINSDIR/StartMenu.dll', '$PLUGINSDIR/System.dll'
+)
+$allowed = @('score-explorer.exe','inspect-library.exe') + @($thirdParty.Keys) + $installerTools
 foreach ($file in Get-ChildItem -LiteralPath $temp -File -Recurse -Force) {
     $relative = [IO.Path]::GetRelativePath($temp, $file.FullName).Replace('\','/')
     if ($file.Extension -in '.exe','.dll','.node','.sys','.msi' -and $relative -notin $allowed) {
@@ -76,6 +80,7 @@ $report = [ordered]@{
     platform='windows-x64'
     inputs=$inputs
     thirdPartyDoNotSign=$thirdParty
+    installerToolsDoNotSign=$installerTools
     artifacts=$artifacts
 }
 foreach ($entry in $files.GetEnumerator()) {
