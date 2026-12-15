@@ -5,10 +5,12 @@ The desktop application uses Tauri 2, Svelte 5, TypeScript, Rust, and an app-own
 ## Requirements
 
 - Node.js and npm.
-- Rust with the MSVC toolchain on Windows.
-- Visual Studio C++ Build Tools and Microsoft WebView2.
+- Stable Rust with Cargo and rustfmt.
+- On Windows x64, use the MSVC toolchain, Visual Studio C++ Build Tools and Microsoft WebView2.
+- On Ubuntu 24.04 x64, install the build packages listed in [Tauri desktop checks](../.github/workflows/tauri-desktop.yml).
+- On macOS 15 Apple Silicon, install Xcode Command Line Tools.
 
-## Setup
+## Windows setup
 
 ```powershell
 npm ci
@@ -20,6 +22,21 @@ npm run tauri -- dev
 The Windows preview locates its lazer runtime in either a `Score Explorer.runtime` folder beside the executable or the project's `runtime` folder during development. Keep `node.exe`, the Realm dependencies, `import-lazer.cjs`, and `statistics.cjs` together. Runtime binaries and dependencies are not committed to the repository.
 
 For browser-only UI work, use `npm run dev` and choose the sample library. Native imports require the desktop app.
+
+## Ubuntu and macOS setup and releases
+
+For development, install a native Node.js and use the matching Realm binding for the host system.
+
+```sh
+npm ci
+npm ci --prefix runtime
+cp "$(command -v node)" runtime/node
+npm run tauri -- dev
+```
+
+For releases, use [Tauri desktop checks](../.github/workflows/tauri-desktop.yml) on the final commit of `main`. The Ubuntu 24.04 x64 and macOS 15 Apple Silicon jobs test the UI and Rust library, then package the optimized app with native Node and Realm binaries verified by SHA-256. Each job extracts the archive, starts the app in a disposable profile, checks the SQLite library and reads a synthetic Realm snapshot. Linux also tests credential storage in an isolated Secret Service session.
+
+Download both workflow artifacts and verify the enclosed checksums. Publish the two `-portable.tar.gz` archives alongside the Windows assets and include their hashes in `SHA256SUMS.txt`. These are manual updates. The macOS build is a terminal-launched executable without notarization. Keep the Windows update manifest limited to the signed NSIS installer.
 
 ## Windows releases
 
@@ -50,7 +67,7 @@ After building, supply a short plain-text release summary and a fresh output fol
 
 The packaging script signs the NSIS binary with its version, prepares the portable ZIP and builds `latest.json` and SHA-256 checksums. This updater signature is separate from Windows Authenticode. Attach the setup, detached signature, ZIP, manifest and checksums to a draft named `v<version>`. Publish as the latest stable release only after verifying all files. Future releases need the same manifest filename and the same key.
 
-The [Windows upgrade workflow](../.github/workflows/upgrade.yml) starts with the official, hash-checked 0.11.0 installer in an isolated Windows user profile. After uploading the signed setup and manifest to the draft for 0.12.0, choose **Run workflow → Staged**. It checks the direct installer, restart, install on close and tampered updates using the previous release's actual updater. The checks cover one installation at the original custom path, the saved library, identity links, PP, user preferences and the packaged reader. After publishing, select **Live** to verify that the old app reads the public feed, downloads the expected installer and updates on close. Independently compare the published bytes with `node scripts/verify-update.cjs <output-folder> --published`. The default **Direct** suite tests only the installer. Review the pinned baseline hash and target versions for the next release.
+The [Windows upgrade workflow](../.github/workflows/upgrade.yml) starts with the official, hash-checked 0.12.0 installer in an isolated Windows user profile. After uploading the signed setup and manifest to the draft for 0.12.1, choose **Run workflow → Staged**. It checks the direct installer, restart, install on close and tampered updates using the previous release's actual updater. The checks cover one installation at the original custom path, the saved library, identity links, PP, user preferences and the packaged reader. After publishing, select **Live** to verify that the old app reads the public feed, downloads the expected installer and updates on close. Independently compare the published bytes with `node scripts/verify-update.cjs <output-folder> --published`. The default **Direct** suite tests only the installer. Review the pinned baseline hash and target versions for the next release.
 
 ## Checks
 
@@ -62,8 +79,6 @@ npm run tauri -- build --debug --no-bundle
 ```
 
 ## Replay handoff
-
-The packaged release targets Windows x64. On Linux and macOS source builds, place a native executable named `node` and platform-appropriate Realm dependencies beside the reader scripts in the runtime directory. A Microsoft Windows binary cannot replace that runtime.
 
 The system choice uses the desktop `.osr` handler. Launchers are picked in a native dialog and stored in the local app database. Only an unchanged, recently exported file can be handed off. A chosen executable gets one absolute path argument without shell interpolation. macOS application bundles use `open -a`. A stable Wine wrapper must accept the path and translate it as needed for the selected prefix. See [lazer’s desktop handler](https://github.com/ppy/osu/blob/master/osu.Desktop/Program.cs), [stable file associations](https://github.com/ppy/osu-stable-issues/issues/1277) and [Linux registration reports](https://github.com/ppy/osu/discussions/38330).
 
@@ -101,7 +116,7 @@ For a 30,720-score browser UI fixture, open `/tests/preview.html` on the dev ser
 
 ### Online replays
 
-Settings connects an osu! API application through client-credentials/public scope. Client credentials are validated before being saved using current-user Windows DPAPI in the stable application database (`osu_api_connection_dpapi_v1`). Bearer tokens remain in memory. Startup reconnects in a blocking worker independently of library loading; no secret is returned to the frontend. Disconnect keeps saved details but disables automatic reconnection; Forget removes them. Failed replacement credentials preserve the previous saved and active connection. The friend whose scores are imported does not need to authenticate. Requests use the official `/api/v2/scores/{id}` and `/api/v2/scores/{id}/download` endpoints for unified IDs; stable legacy IDs use `/scores/{ruleset}/{legacy-id}` and its download route. Merged aliases retain alternative online IDs. Missing IDs are never guessed from usernames or beatmap titles. [osu! API documentation](https://osu.ppy.sh/docs/index.html) and [the server's download implementation](https://github.com/ppy/osu-web/blob/master/app/Http/Controllers/ScoresController.php) define these routes.
+Settings connects an osu! API application through client-credentials/public scope. The backend validates credentials before saving them. On Windows, current-user DPAPI protects the value in the application database (`osu_api_connection_dpapi_v1`). On macOS it uses Keychain, and on Linux it uses Secret Service. If the secure store is unavailable on Linux or macOS, the validated credentials stay in memory for this session. Bearer tokens remain in memory. Startup reconnects in a blocking worker independently of library loading. No secret is returned to the frontend. Disconnect keeps saved details and disables automatic reconnection. Forget removes the saved connection. Failed replacement credentials preserve the previous saved and active connection. The friend whose scores are imported does not need to authenticate. Requests use the official `/api/v2/scores/{id}` and `/api/v2/scores/{id}/download` endpoints for unified IDs; stable legacy IDs use `/scores/{ruleset}/{legacy-id}` and its download route. Merged aliases retain alternative online IDs. Missing IDs are never guessed from usernames or beatmap titles. [osu! API documentation](https://osu.ppy.sh/docs/index.html) and [the server's download implementation](https://github.com/ppy/osu-web/blob/master/app/Http/Controllers/ScoresController.php) define these routes.
 
 Only visible scores and the opened score are checked, after local replay detection and a short typing debounce. Checks run sequentially off the UI thread, share an official API request budget with beatmap ID lookups, and leave stale page results unused. Availability is cached per namespaced score ID and score-input fingerprint: positive results for 24 hours, missing results for six hours. Authentication errors, timeouts, server errors, and rate limits are not cached as missing. Retry-After pauses checks and the interface can retry later. API errors do not affect local exports.
 

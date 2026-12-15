@@ -1,6 +1,6 @@
 # Planned features
 
-## Next priorities after 0.12.0
+## Next priorities after 0.12.1
 
 - [ ] Build a replay viewer and offer **Watch replay** on scores with an available replay. Keep export and Open in osu! available.
 - [ ] Move the desktop interface from Tauri to a native UI. Evaluate egui and Nuklear with the score browser and replay viewer, keeping the Rust library and existing user data compatible.
@@ -25,6 +25,12 @@
 - [ ] Compare two periods on shared revisions with matching rules, mods and rates. Show sample overlap and PP and accuracy changes next to the ordinary averages. Suppress conclusions for thin samples. [osu-stats comparison](https://github.com/marcel4277/osu-stats)
 - [ ] Try jumping to a first miss or looping a break from a verified replay in one ruleset. Validate the timestamp against playback and measure time to find a mistake. [Kumori](https://github.com/Lorenso0/Kumori) and [Rewind](https://github.com/abstrakt8/rewind)
 - [ ] Pilot a portable archive of selected history, images, preferences, saved searches and retry lists. Exclude credentials, preview restores and verify score counts, goals and duplicate links on a second PC. [osu! local profiles backup history](https://github.com/jonathant09/osu-local-profiles/blob/main/CHANGELOG.md#1220)
+
+## Completed in 0.12.1
+
+- [x] Package Tauri for Ubuntu 24.04 x64 and macOS 15 on Apple Silicon. Check that the extracted desktop starts and the bundled reader can open a lazer snapshot.
+- [x] Share score and replay services across desktop builds, preserve Unix source paths and store osu! API credentials with the operating system.
+- [x] Improve primary button contrast in Light and Paper and open osu! links in the system browser across desktop platforms.
 
 ## Completed in 0.12.0
 

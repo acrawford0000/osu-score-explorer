@@ -18,10 +18,11 @@ case "$(uname -s)-$(uname -m)" in
         realm_sha=e80871c908f966c6e763ce57bf4ccb978e4e86073372fcde320e63e83f526938
         digest=(sha256sum)
         owners=(--owner=0 --group=0 --numeric-owner)
-        desktop='Ubuntu 24.04 x64 or compatible Linux desktop with ALSA audio.'
-        deps='libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2 libxdo3'
+        desktop='Built for Ubuntu 24.04 x64.'
+        deps='libwebkit2gtk-4.1-0 libayatana-appindicator3-1 librsvg2-2 libxdo3 xdg-utils libdbus-1-3'
         install="On Ubuntu 24.04, install missing libraries with
-  sudo apt install $deps"
+  sudo apt install $deps
+Saving osu! API credentials requires an unlocked Secret Service keyring."
         ;;
     Darwin-arm64)
         target=darwin-arm64
@@ -30,7 +31,7 @@ case "$(uname -s)-$(uname -m)" in
         realm_sha=0da6dc8ee864f4c381ed89068bf51aeb181822f0ab5aa615417c884c7d5ba437
         digest=(shasum -a 256)
         owners=(--uid 0 --gid 0 --uname root --gname wheel)
-        desktop='Built for macOS 15 on Apple Silicon. This command-line build is not notarized.'
+        desktop='Built for macOS 15 on Apple Silicon. Launch from Terminal. This build is not notarized.'
         install=''
         ;;
     *) die "Expected an x86_64 Linux or Apple Silicon macOS build host" ;;
@@ -98,7 +99,7 @@ cat > "$runtime/RUNTIME.json" <<EOF
 EOF
 
 cat > "$bundle/README.txt" <<EOF
-Score Explorer $version - Tauri desktop test build
+Score Explorer $version - Tauri desktop
 
 $desktop
 $install
@@ -108,8 +109,9 @@ Keep Score Explorer.runtime beside the program for lazer imports.
 Add a stable folder containing scores.db or a lazer folder containing
 client.realm in Library & settings. Save your choices and rescan.
 
-This build uses the regular Score Explorer library and settings for
-your account. Automatic installation of updates requires Windows.
+Your library and settings stay in your user profile. For updates,
+extract the next portable archive into a new folder.
+https://github.com/acrawford0000/osu-score-explorer/releases/latest
 Source https://github.com/acrawford0000/osu-score-explorer/tree/$commit
 See LICENSE, THIRD_PARTY_NOTICES.md and the licenses in this folder.
 EOF

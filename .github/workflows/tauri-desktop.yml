@@ -1,7 +1,7 @@
 name: Tauri desktop checks
 on:
   push:
-    branches: [feature/tauri-desktop-checks]
+    branches: [main, feature/tauri-desktop-checks]
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,9 +32,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev xvfb dbus-x11
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libdbus-1-dev xvfb dbus-x11 gnome-keyring
       - name: Rust toolchain
-        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
+          rustup default stable
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: src-tauri
@@ -43,7 +46,19 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run check
+          npm test
           npm run tauri build -- --ci --no-bundle -- --locked
+          cargo test --manifest-path src-tauri/Cargo.toml --release --locked --lib
+          git diff --exit-code HEAD --
+      - name: Check API credential storage in a disposable Secret Service session
+        if: runner.os == 'Linux'
+        working-directory: src-tauri
+        run: |
+          dbus-run-session -- bash -ec '
+            printf "%s" test | gnome-keyring-daemon --unlock --components=secrets
+            cargo test --release --locked --lib api_settings::tests::isolated_secret_service_roundtrip -- --ignored --exact
+          ' | tee "$RUNNER_TEMP/keyring-test.log"
+          grep -F 'test result: ok. 1 passed' "$RUNNER_TEMP/keyring-test.log"
       - name: Package and verify the extracted app
         run: bash scripts/package-tauri-unix.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

@@ -8,6 +8,7 @@ src-tauri/icons/*
 *.sqlite*
 .DS_Store
 runtime/node.exe
+runtime/node
 runtime/node_modules/
 src-tauri/release-runtime/
 *.realm*
