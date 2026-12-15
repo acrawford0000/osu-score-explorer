@@ -1,12 +1,13 @@
 //! Compact, read-only projection for the native browser. The shared backend
 //! owns source reconciliation, player identity and calculation validity.
 use score_explorer::library::{self, Library, Score};
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 pub const MODES: [&str; 4] = ["osu!standard", "osu!taiko", "osu!catch", "osu!mania"];
 
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Song {
+    pub hash: Box<str>,
     pub artist: String,
     pub title: String,
     pub roman_artist: Option<String>,
@@ -30,14 +31,16 @@ impl Song {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Play {
+    pub id: Box<str>,
+    pub rules: usize,
     pub song: usize,
     pub account: usize,
-    pub player: Box<str>,
+    pub player: Arc<str>,
     pub date: Box<str>,
-    pub mods: Box<str>,
-    pub status: Box<str>,
+    pub mods: Arc<str>,
+    pub status: Arc<str>,
     pub mode: u8,
     pub stable: bool,
     pub lazer: bool,
@@ -80,15 +83,75 @@ impl Play {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Player {
     pub name: String,
     pub key: String,
     pub search: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
+pub struct Rules {
+    pub bits: u32,
+    pub json: Box<str>,
+    pub gameplay_lazer: bool,
+    pub canonical: Box<str>,
+    pub names: Vec<String>,
+}
+
+fn acronym(name: &str) -> String {
+    let s = name.to_ascii_uppercase();
+    if let [b'K', k @ b'1'..=b'9'] = s.as_bytes() {
+        format!("{}K", char::from(*k))
+    } else {
+        s
+    }
+}
+
+impl Rules {
+    fn new(bits: u32, json: &str, gameplay_lazer: bool, display: &str) -> Self {
+        let mut mods: Vec<(String, serde_json::Value)> = Vec::new();
+        if !json.is_empty() {
+            match serde_json::from_str::<Vec<serde_json::Value>>(json) {
+                Ok(items) => {
+                    for item in items {
+                        let settings = item
+                            .get("settings")
+                            .filter(|v| !v.is_null())
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!({}));
+                        mods.push((acronym(item["acronym"].as_str().unwrap_or("??")), settings));
+                    }
+                }
+                Err(_) => mods.push(("??".into(), serde_json::Value::String(json.to_owned()))),
+            }
+        }
+        if mods.is_empty() && display != "NM" {
+            for name in display.as_bytes().chunks(2) {
+                mods.push((
+                    acronym(std::str::from_utf8(name).unwrap_or("??")),
+                    serde_json::json!({}),
+                ));
+            }
+        }
+        let names = mods.iter().map(|(name, _)| name.clone()).collect();
+        mods.sort_by(|a, b| a.0.cmp(&b.0));
+        let canonical = serde_json::to_string(&mods)
+            .expect("JSON mod settings are serializable")
+            .into();
+        Self {
+            bits,
+            json: json.into(),
+            gameplay_lazer,
+            canonical,
+            names,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Catalog {
+    pub rules: Vec<Rules>,
     pub plays: Vec<Play>,
     pub songs: Vec<Song>,
     pub players: Vec<Player>,
@@ -98,25 +161,57 @@ pub struct Catalog {
     pub imported: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Target<'a> {
+    pub mode: u8,
+    hash: &'a str,
+    settings: Option<(bool, &'a str)>,
+}
+
 impl Catalog {
+    pub fn target(&self, index: usize, any: bool) -> Target<'_> {
+        let p = &self.plays[index];
+        let hash = &self.songs[p.song].hash;
+        let r = &self.rules[p.rules];
+        Target {
+            mode: p.mode,
+            hash: if hash.is_empty() { &p.id } else { hash },
+            settings: (!any).then_some((r.gameplay_lazer, &r.canonical)),
+        }
+    }
+    pub fn attempt(&self, index: usize, any: bool) -> (usize, Target<'_>) {
+        (self.plays[index].account, self.target(index, any))
+    }
+    pub fn better(&self, a: usize, b: usize, sort: crate::query::Sort) -> bool {
+        let (x, y) = (&self.plays[a], &self.plays[b]);
+        let (left, right) = (sort.value(x), sort.value(y));
+        left > right || (left == right && (x.date > y.date || (x.date == y.date && a < b)))
+    }
     pub fn open(path: &Path) -> Result<Self, String> {
         if !path.is_file() {
-            return Err("No saved library found. Import scores in Score Explorer 0.12, then reload here. You can also open an existing library.sqlite by passing its path to the preview.".into());
+            return Err("No saved library found. Open Library & settings to import stable or lazer scores, or copy an existing Score Explorer library.".into());
         }
-        library::load_read_only(path).map(Self::from_library)
+        library::load_browser_read_only(path).map(Self::from_library)
     }
 
-    fn from_library(lib: Library) -> Self {
-        let names: HashMap<_, _> = lib
-            .player_accounts
-            .into_iter()
-            .map(|a| (a.id, a.name))
-            .collect();
+    pub(crate) fn from_library(lib: Library) -> Self {
+        let names: HashMap<_, _> = lib.player_accounts.into_iter().map(|a| (a.id, a)).collect();
         let default_name = lib.default_player.map(|s| s.trim().to_lowercase());
         let mut players = Vec::new();
         let mut candidates = Vec::new();
         let mut accounts = HashMap::new();
         let mut songs = HashMap::new();
+        let mut rules = Vec::new();
+        let mut rule_ids = HashMap::new();
+        let mut strings = std::collections::HashSet::<Arc<str>>::new();
+        let mut intern = |s: &str| {
+            if let Some(existing) = strings.get(s) {
+                return Arc::clone(existing);
+            }
+            let value: Arc<str> = s.into();
+            strings.insert(Arc::clone(&value));
+            value
+        };
         let mut plays = Vec::with_capacity(lib.scores.len());
         // Consume the full imported records, retaining only fields used by the browser.
         // Metadata repeats across attempts, even when the score and mods differ.
@@ -126,13 +221,11 @@ impl Catalog {
                 |id| format!("id:{id}"),
             );
             let account = *accounts.entry(key).or_insert_with_key(|key| {
-                let name = s
-                    .player_id
-                    .and_then(|id| names.get(&id))
-                    .unwrap_or(&s.player);
-                let aliases: Vec<_> = s
-                    .player_aliases
-                    .iter()
+                let info = s.player_id.and_then(|id| names.get(&id));
+                let name = info.map(|a| &a.name).unwrap_or(&s.player);
+                let aliases: Vec<_> = info
+                    .into_iter()
+                    .flat_map(|a| a.aliases.iter())
                     .chain([name, &s.player])
                     .map(|v| v.trim().to_lowercase())
                     .collect();
@@ -150,6 +243,12 @@ impl Catalog {
                 players.len() - 1
             });
             let mods = mods_for(&s);
+            let rule = *rule_ids
+                .entry((s.mods, s.mods_json.clone(), s.gameplay_lazer, mods.clone()))
+                .or_insert_with(|| {
+                    rules.push(Rules::new(s.mods, &s.mods_json, s.gameplay_lazer, &mods));
+                    rules.len() - 1
+                });
             let search = [
                 &s.artist,
                 &s.title,
@@ -164,6 +263,7 @@ impl Catalog {
             let next = songs.len();
             let song = *songs
                 .entry(Song {
+                    hash: s.map_hash.to_ascii_lowercase().into(),
                     artist: s.artist,
                     title: s.title,
                     roman_title: s.title_romanized,
@@ -174,12 +274,14 @@ impl Catalog {
                 })
                 .or_insert(next);
             plays.push(Play {
+                id: s.id.into(),
+                rules: rule,
                 song,
                 account,
-                player: s.player.into(),
-                date: s.date.into(),
-                status: s.status.into(),
-                mods: mods.into(),
+                player: intern(&s.player),
+                date: utc(s.date),
+                status: intern(&s.status),
+                mods: intern(&mods),
                 mode: s.mode,
                 stable: s.sources.iter().any(|v| v == "stable"),
                 lazer: s.sources.iter().any(|v| v == "lazer"),
@@ -218,6 +320,7 @@ impl Catalog {
             .sort_by_cached_key(|&i| (Some(i) != default_player, players[i].name.to_lowercase()));
         Self {
             plays,
+            rules,
             player_order,
             default_player,
             songs: songs.into_iter().map(|(s, _)| s).collect(),
@@ -225,6 +328,18 @@ impl Catalog {
             engine: lib.engine,
             imported: lib.imported_at,
         }
+    }
+}
+
+// Chronological sorting must compare instants even when one client uses Z
+// and the other writes +00:00. Fixed precision also orders subsecond attempts.
+fn utc(raw: String) -> Box<str> {
+    match chrono::DateTime::parse_from_rfc3339(&raw) {
+        Ok(time) => time
+            .to_utc()
+            .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+            .into(),
+        Err(_) => raw.into(),
     }
 }
 
@@ -236,7 +351,7 @@ fn mods_for(s: &Score) -> String {
         if !mods.is_empty() {
             return mods
                 .iter()
-                .map(|m| m["acronym"].as_str().unwrap_or("??"))
+                .map(|m| acronym(m["acronym"].as_str().unwrap_or("??")))
                 .collect::<String>()
                 .to_uppercase();
         }

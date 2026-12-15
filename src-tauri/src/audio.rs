@@ -8,6 +8,17 @@ fn local_file(base: &Path, file: &Path) -> Option<PathBuf> {
     (file.starts_with(base) && file.is_file()).then_some(file)
 }
 pub fn track(path: &Path, id: &str) -> Result<Option<PathBuf>, String> {
+    track_details(path, id).map(|track| track.map(|track| track.path))
+}
+
+/// Verified file location and display name for an installed song.
+pub struct Track {
+    pub path: PathBuf,
+    pub title: String,
+}
+
+/// Resolve one track with a read-only connection and without scanning audio files.
+pub fn track_details(path: &Path, id: &str) -> Result<Option<Track>, String> {
     let c = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -15,18 +26,31 @@ pub fn track(path: &Path, id: &str) -> Result<Option<PathBuf>, String> {
     .map_err(|e| e.to_string())?;
     c.busy_timeout(std::time::Duration::from_secs(2))
         .map_err(|e| e.to_string())?;
-    let hash: String = c
+    let (hash, artist, name): (String, Option<String>, Option<String>) = c
         .query_row(
-            "SELECT json_extract(data,'$.mapHash') FROM scores WHERE id=?1",
+            "SELECT json_extract(data,'$.mapHash'), json_extract(data,'$.artist'), json_extract(data,'$.title') FROM scores WHERE id=?1",
             [id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .map_err(|_| "This score is no longer in the library".to_string())?;
+    let name = name
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Beatmap audio".into());
+    let title = match artist.filter(|artist| !artist.is_empty()) {
+        Some(artist) => format!("{artist} – {name}"),
+        None => name,
+    };
+    let track = |path| {
+        Ok(Some(Track {
+            path,
+            title: title.clone(),
+        }))
+    };
     for map in crate::maps::cached(&c, &hash.to_ascii_lowercase())? {
         if let Some(audio) = map.audio
             && let Some(file) = crate::maps::safe_file(Path::new(&map.root), Path::new(&audio))
         {
-            return Ok(Some(file));
+            return track(file);
         }
     }
     let indexed: bool = c
@@ -58,7 +82,7 @@ pub fn track(path: &Path, id: &str) -> Result<Option<PathBuf>, String> {
                 if let (Some(folder), Some(audio)) = (&map.folder_name, &map.audio)
                     && let Some(file) = local_file(&songs, &songs.join(folder).join(audio))
                 {
-                    return Ok(Some(file));
+                    return track(file);
                 }
             }
         } else if let Ok(mut q) =
@@ -70,7 +94,7 @@ pub fn track(path: &Path, id: &str) -> Result<Option<PathBuf>, String> {
                     if let Some(file) =
                         local_file(&PathBuf::from(&source.root).join("files"), Path::new(&file))
                     {
-                        return Ok(Some(file));
+                        return track(file);
                     }
                 }
             }

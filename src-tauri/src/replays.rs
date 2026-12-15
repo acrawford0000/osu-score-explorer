@@ -2,7 +2,7 @@ use crate::{
     lazer,
     library::{self, Score},
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -277,14 +277,40 @@ pub fn availability(
     }
     let c = library::db(path)?;
     table(&c)?;
+    check_local(&c, ids, warning)
+}
+
+/// Verify local recordings without creating indexes or updating the library.
+pub fn availability_read_only(path: &Path, id: &str) -> Result<bool, String> {
+    let c = open_read_only(path)?;
+    let rows = records(&c, id)?;
+    has_local(&c, id, &rows)
+}
+
+pub(crate) fn open_read_only(path: &Path) -> Result<Connection, String> {
+    let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| format!("Could not open the saved score library: {e}"))?;
+    c.busy_timeout(std::time::Duration::from_secs(2))
+        .map_err(|e| e.to_string())?;
+    Ok(c)
+}
+
+fn has_local(c: &Connection, id: &str, rows: &[Score]) -> Result<bool, String> {
+    Ok(rows
+        .iter()
+        .any(|s| candidates(c, s).iter().any(|f| verified(f, s).is_ok()))
+        || crate::online_replays::saved_bytes(c, id, rows)?.is_some())
+}
+
+fn check_local(
+    c: &Connection,
+    ids: &[String],
+    warning: Option<String>,
+) -> Result<Availability, String> {
     let mut available = Vec::new();
     for id in ids {
-        let rows = records(&c, id)?;
-        if rows
-            .iter()
-            .any(|s| candidates(&c, s).iter().any(|f| verified(f, s).is_ok()))
-            || crate::online_replays::saved_bytes(&c, id, &rows)?.is_some()
-        {
+        let rows = records(c, id)?;
+        if has_local(c, id, &rows)? {
             available.push(ReplayInfo {
                 id: id.clone(),
                 filename: filename(&rows[0]),
@@ -318,11 +344,20 @@ pub(crate) fn destination(c: &Connection, directory: &Path) -> Result<PathBuf, S
 pub fn export(path: &Path, id: &str, directory: &Path) -> Result<PathBuf, String> {
     let c = library::db(path)?;
     table(&c)?;
-    destination(&c, directory)?;
-    let rows = records(&c, id)?;
+    export_into(&c, id, directory)
+}
+
+/// Export a verified copy while leaving the score library read-only.
+pub fn export_read_only(path: &Path, id: &str, directory: &Path) -> Result<PathBuf, String> {
+    export_into(&open_read_only(path)?, id, directory)
+}
+
+pub(crate) fn export_into(c: &Connection, id: &str, directory: &Path) -> Result<PathBuf, String> {
+    destination(c, directory)?;
+    let rows = records(c, id)?;
     let mut found = None;
     for score in &rows {
-        for file in candidates(&c, score) {
+        for file in candidates(c, score) {
             if let Ok(bytes) = verified(&file, score) {
                 found = Some(bytes);
                 break;
@@ -332,22 +367,20 @@ pub fn export(path: &Path, id: &str, directory: &Path) -> Result<PathBuf, String
             break;
         }
     }
-    let bytes = found
-        .or(crate::online_replays::saved_bytes(&c, id, &rows)?)
-        .ok_or(
-            "A matching local replay is no longer available. Check your game folders and rescan.",
-        )?;
-    save(path, id, directory, &bytes)
+    let bytes = match found {
+        Some(bytes) => Some(bytes),
+        None => crate::online_replays::saved_bytes(c, id, &rows)?,
+    }
+    .ok_or("A matching local replay is no longer available. Check your game folders and rescan.")?;
+    save_into(c, directory, &rows, &bytes)
 }
-pub(crate) fn save(
-    path: &Path,
-    id: &str,
+pub(crate) fn save_into(
+    c: &Connection,
     directory: &Path,
+    rows: &[Score],
     bytes: &[u8],
 ) -> Result<PathBuf, String> {
-    let c = library::db(path)?;
-    let directory = destination(&c, directory)?;
-    let rows = records(&c, id)?;
+    let directory = destination(c, directory)?;
     let name = filename(rows.first().ok_or("Unknown score")?);
     let stem = name.trim_end_matches(".osr");
     for index in 0..10_000 {
@@ -462,6 +495,16 @@ pub(crate) mod tests {
             c.execute("INSERT INTO score_links VALUES(?1,?2)", params![b.id, a.id])
                 .unwrap();
         }
+        let before = fs::read(&path).unwrap();
+        assert!(availability_read_only(&path, &a.id).unwrap());
+        let native = export_read_only(&path, &a.id, &output).unwrap();
+        assert_eq!(fs::read(&native).unwrap(), stable_bytes);
+        assert!(export_read_only(&path, &a.id, &lazer.join("files")).is_err());
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "native replay actions do not mutate the saved library"
+        );
         assert_eq!(
             availability(&path, &[a.id.clone(), b.id.clone()], None)
                 .unwrap()
@@ -520,6 +563,26 @@ pub(crate) mod tests {
             "another lazer install remains usable"
         );
         fs::remove_file(other_replay).unwrap();
+
+        // Cached downloads can be copied with no connection and no source writes.
+        let api_cache = root.join("native-api.sqlite");
+        {
+            let c = library::db(&api_cache).unwrap();
+            crate::online_replays::schema(&c).unwrap();
+            c.execute(
+                "INSERT INTO online_replay_exports VALUES(?1,?2)",
+                params![a.id, native.to_string_lossy()],
+            )
+            .unwrap();
+        }
+        assert!(crate::online_replays::has_cached_replay(&path, &api_cache, &a.id).unwrap());
+        let before = fs::read(&path).unwrap();
+        let cached = crate::online_replays::copy_cached_replay(&path, &api_cache, &a.id, &output)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fs::read(cached).unwrap(), stable_bytes);
+        assert_eq!(fs::read(&path).unwrap(), before);
+
         // Wrong-score files and references outside the source storage are rejected.
         let mut wrong = b.clone();
         wrong.map_hash = "ffffffffffffffffffffffffffffffff".into();

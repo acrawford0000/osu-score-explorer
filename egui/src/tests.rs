@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn sample() -> tempfile::TempDir {
+pub(crate) fn sample() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let db =
         score_explorer::library::db_for_inspection(&dir.path().join("library.sqlite")).unwrap();
@@ -171,7 +171,7 @@ fn harness(path: &Path, size: [f32; 2], scale: f32) -> Browser {
     let state = Explorer::new(path.to_path_buf(), &ctx);
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {
-            ui::style(ctx);
+            ui::apply_theme(ctx, 0);
             ctx.add_font_provider(Arc::new(
                 egui_system_font_provider::SystemFontProvider::new(),
             ));
@@ -187,7 +187,10 @@ fn harness(path: &Path, size: [f32; 2], scale: f32) -> Browser {
 fn settle(h: &mut Browser) {
     let deadline = Instant::now() + Duration::from_secs(45);
     h.step();
-    while h.state().pending {
+    while h.state().pending
+        || h.state().art_pending()
+        || (h.state().analysis.page == crate::analysis::Page::Retry && h.state().retries.ranking())
+    {
         assert!(Instant::now() < deadline, "timed out waiting for library");
         std::thread::sleep(Duration::from_millis(4));
         h.step();
@@ -201,6 +204,12 @@ fn click_through_search_details_and_reset() {
     let dir = sample();
     for (size, scale) in [([1000., 660.], 1.), ([1350., 840.], 1.5)] {
         let mut h = harness(&dir.path().join("library.sqlite"), size, scale);
+        h.key_press(Key::End);
+        settle(&mut h);
+        assert_eq!(h.state().selection, Some(2));
+        h.key_press(Key::Home);
+        settle(&mut h);
+        assert_eq!(h.state().selection, Some(0));
         h.get_by_label("SS chokes").click();
         settle(&mut h);
         assert_eq!(h.state().results.as_ref().unwrap().rows.len(), 1);
@@ -277,6 +286,16 @@ fn saved_account_is_restored_and_can_be_changed() {
         [],
     )
     .unwrap();
+    let mut warming = Explorer::new(path.clone(), &egui::Context::default());
+    warming.analysis.page = crate::analysis::Page::Progression;
+    warming.submit();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while warming.pending {
+        assert!(Instant::now() < deadline);
+        warming.poll();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(warming.filter.account.is_some());
     let mut h = harness(&path, [1100., 720.], 1.);
     assert_eq!(h.state().results.as_ref().unwrap().rows, [0, 2]);
     h.get_by_label("Player").click();
@@ -304,6 +323,9 @@ fn library_preview() {
         start.elapsed(),
         results.data.songs.len()
     );
+    if std::env::var_os("SCORE_EXPLORER_MEASURE_IDLE").is_some() {
+        std::thread::sleep(Duration::from_millis(400));
+    }
     h.get_by_role_and_label(egui::Role::Button, "SS chokes")
         .click();
     settle(&mut h);
@@ -318,6 +340,40 @@ fn library_preview() {
             .save(Path::new(&file).with_extension("details.png"))
             .unwrap();
         h.set_size(egui::vec2(1350., 840.));
+        if h.state().filter.account.is_some() {
+            for (label, extension) in [
+                ("Progression", "progression.png"),
+                ("Retry list", "retries.png"),
+                ("Explore scores", "browse.png"),
+            ] {
+                h.get_by_role_and_label(egui::Role::Button, label).click();
+                settle(&mut h);
+                if label == "Progression" {
+                    h.get_by_label("Full history").click();
+                    settle(&mut h);
+                }
+                let frame = h.render().unwrap();
+                frame
+                    .save(Path::new(&file).with_extension(extension))
+                    .unwrap();
+            }
+            h.get_by_role_and_label(egui::Role::Button, "SS chokes")
+                .click();
+            settle(&mut h);
+            h.get_by_label("Cards").click();
+            settle(&mut h);
+            // Allow the settled-viewport replay badges to finish before the capture.
+            for _ in 0..38 {
+                std::thread::sleep(Duration::from_millis(18));
+                h.step();
+            }
+            h.render()
+                .unwrap()
+                .save(Path::new(&file).with_extension("cards.png"))
+                .unwrap();
+            h.get_by_label("Table").click();
+            settle(&mut h);
+        }
     }
     h.get_by_label("Reset filters").click();
     settle(&mut h);
@@ -332,4 +388,197 @@ fn library_preview() {
         );
     }
     assert!(h.state().results.is_some());
+}
+
+fn history() -> tempfile::TempDir {
+    let dir = sample();
+    let db = rusqlite::Connection::open(dir.path().join("library.sqlite")).unwrap();
+    db.execute_batch("
+        INSERT OR REPLACE INTO metadata VALUES('default_player','aria');
+        INSERT INTO scores(id,data) SELECT 'e',json_set(data,'$.id','e','$.date','2022-02-04T00:00:00+00:00','$.pp',245,'$.fc',json('true'),'$.misses',0,'$.combo',800) FROM scores WHERE id='a';
+        INSERT INTO scores(id,data) SELECT 'f',json_set(data,'$.id','f','$.date','2020-01-02T01:02:03+00:00','$.pp',191) FROM scores WHERE id='a';
+        INSERT INTO scores(id,data) SELECT 'g',json_set(data,'$.id','g','$.player','Guest','$.pp',202) FROM scores WHERE id='a';
+        INSERT INTO scores(id,data) SELECT 'h',json_set(data,'$.id','h','$.player','Guest','$.pp',257,'$.modsJson','[{\"acronym\":\"NC\",\"settings\":{\"speed_change\":1.3}}]') FROM scores WHERE id='a';
+        INSERT INTO scores(id,data) SELECT 'i',json_set(data,'$.id','i','$.player','Guest','$.pp',260,'$.gameplayLazer',json('true')) FROM scores WHERE id='a';
+    ").unwrap();
+    dir
+}
+
+#[test]
+fn periods_attempts_and_comparisons_keep_exact_rules_and_real_utc_order() {
+    use crate::analysis::{Analysis, Attempts, Page};
+    use crate::query::{Cleared, ModPolicy};
+    let dir = history();
+    let data = Catalog::open(&dir.path().join("library.sqlite")).unwrap();
+    let by_id = |id: &str| data.plays.iter().position(|p| p.id.as_ref() == id).unwrap();
+    let old = by_id("a");
+    let latest = by_id("e");
+    assert_eq!(Attempts::find(&data, old, false).previous, None);
+    let attempts = Attempts::find(&data, latest, false);
+    assert_eq!(attempts.rows.len(), 3);
+    assert_eq!(attempts.pp, Some(old));
+    assert_eq!(attempts.previous, Some(old));
+    let mut f = Filter {
+        account: data.default_player,
+        ..Default::default()
+    };
+    let mut a = Analysis {
+        page: Page::Compare,
+        opponent: Some(data.plays[by_id("g")].account),
+        ..Default::default()
+    };
+    let mut order = Order::default();
+    let (_, r) = a.run(&data, &f, &mut order).unwrap();
+    assert_eq!(r.comparison.pairs, [[Some(latest), Some(by_id("g"))]]);
+    assert_eq!(r.comparison.only, [1, 3]);
+    a.page = Page::Progression;
+    a.unique = true;
+    a.metric = Sort::Pp;
+    let (_, r) = a.run(&data, &f, &mut order).unwrap();
+    assert_eq!(r.points.len(), 3);
+    assert_eq!(r.points[0].mean, Some(205.));
+    assert_eq!(r.points[0].missing, 1);
+    assert_eq!(r.points[1].mean, None);
+    a.drill = Some("2020".into());
+    assert_eq!(a.run(&data, &f, &mut order).unwrap().0, [old]);
+    a.monthly = true;
+    a.drill = Some("2022-02".into());
+    assert_eq!(a.run(&data, &f, &mut order).unwrap().0, [latest]);
+    f.extra.mods = "NC".into();
+    f.extra.policy = ModPolicy::Exact;
+    f.extra.misses = "1".into();
+    f.extra.from = "2020-01-02".into();
+    f.extra.to = "2020-01-02".into();
+    f.extra.best = true;
+    f.ascending = true;
+    assert_eq!(order.matching(&data, &f).unwrap(), [old]);
+    f.extra.cleared = Cleared::Same;
+    assert!(order.matching(&data, &f).unwrap().is_empty());
+    f.extra.from = "2020-02-30".into();
+    assert!(order.matching(&data, &f).is_err());
+}
+
+#[test]
+fn browse_progression_drill_compare_attempts_and_cards() {
+    let dir = history();
+    let mut h = harness(&dir.path().join("library.sqlite"), [1250., 840.], 1.);
+    h.get_by_label("Progression").click();
+    settle(&mut h);
+    h.get_by_label("2022").click();
+    settle(&mut h);
+    assert_eq!(h.state().results.as_ref().unwrap().rows.len(), 1);
+    h.get_by_label("Back to progression").click();
+    settle(&mut h);
+    h.get_by_label("Month").click();
+    settle(&mut h);
+    assert_eq!(h.state().results.as_ref().unwrap().report.points.len(), 26);
+    h.get_by_label("Compare players").click();
+    settle(&mut h);
+    h.get_by_label("Second player").click();
+    h.run();
+    h.get_by_label("Guest").click();
+    settle(&mut h);
+    assert_eq!(
+        h.state().results.as_ref().unwrap().report.comparison.shared,
+        1
+    );
+    h.get_by_label("Include unmatched").click();
+    settle(&mut h);
+    assert_eq!(
+        h.state()
+            .results
+            .as_ref()
+            .unwrap()
+            .report
+            .comparison
+            .pairs
+            .len(),
+        5
+    );
+    h.get_by_label("Explore scores").click();
+    settle(&mut h);
+    h.key_press(Key::ArrowDown);
+    settle(&mut h);
+    h.get_by_label("Attempts, replay & more").click();
+    settle(&mut h);
+    h.get_by_label("Best PP").click();
+    settle(&mut h);
+    h.get_by_label_contains("Selected play vs 2020-01-02");
+    h.get_by_label_contains("191.00 pp").click();
+    settle(&mut h);
+    h.get_by_label_contains("+54.00 pp");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    h.get_by_label("Cards").click();
+    settle(&mut h);
+    assert!(h.state().prefs.cards);
+    h.get_by_label_contains("Sunrise").click();
+    settle(&mut h);
+    h.get_by_label("Check local replay");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    h.get_by_label("Library & settings").click();
+    settle(&mut h);
+    h.get_by_label("Theme").click();
+    h.run();
+    h.get_by_label("Paper").click();
+    settle(&mut h);
+    assert_eq!(h.state().prefs.theme, 6);
+    h.get_by_label("Retry list").click();
+    settle(&mut h);
+    h.get_by_label("Suggested retries");
+}
+
+#[test]
+fn preferences_reopen_with_saved_identity_and_bounds() {
+    use crate::preferences::{Preferences, Search};
+    let dir = sample();
+    let path = dir.path().join("settings.json");
+    let mut prefs = Preferences::open(&path).unwrap();
+    let mut data = Catalog::open(&dir.path().join("library.sqlite")).unwrap();
+    let mut f = Filter {
+        account: Some(1),
+        ..Default::default()
+    };
+    f.stars.max = "6.1".into();
+    prefs
+        .saved
+        .insert("My stars".into(), Search::capture(&f, &data));
+    prefs.cards = true;
+    prefs.theme = 6;
+    prefs.save().unwrap();
+    let restored = Preferences::open(&path).unwrap();
+    data.players.swap(0, 1);
+    let filter = restored.saved["My stars"].apply(&data).unwrap();
+    assert_eq!(filter.account, Some(0));
+    assert_eq!(filter.stars.max, "6.1");
+    assert!(restored.cards);
+    assert_eq!(restored.theme, 6);
+    data.players.remove(0);
+    assert!(restored.saved["My stars"].apply(&data).is_err());
+}
+
+#[test]
+#[ignore = "compares projections on an isolated backup of SCORE_EXPLORER_PREVIEW_DB"]
+fn compare_native_and_desktop_catalogs() {
+    use rusqlite::{Connection, MAIN_DB, OpenFlags};
+    let source = std::env::var_os("SCORE_EXPLORER_PREVIEW_DB").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("copy.sqlite");
+    Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
+        .backup(MAIN_DB, &db, None)
+        .unwrap();
+    let expected = Catalog::from_library(score_explorer::library::load(&db).unwrap());
+    let actual = Catalog::open(&db).unwrap();
+    assert!(
+        expected == actual,
+        "Compact projection differs from the full desktop library"
+    );
+    println!(
+        "Identical catalogs for {} scores, {} players, {} distinct maps.",
+        actual.plays.len(),
+        actual.players.len(),
+        actual.songs.len()
+    );
 }

@@ -1,5 +1,7 @@
 use crate::{
+    analysis::{Analysis, Report},
     catalog::Catalog,
+    preferences::Preferences,
     query::{Filter, Order},
 };
 use eframe::egui;
@@ -16,10 +18,11 @@ pub struct Results {
     pub data: Arc<Catalog>,
     pub rows: Vec<usize>,
     pub error: Option<String>,
+    pub report: Report,
     pub account: Option<usize>,
 }
 
-type Request = (u64, Filter);
+type Request = (u64, Filter, Analysis, bool);
 type Reply = (u64, Result<Results, String>);
 
 struct Worker {
@@ -46,25 +49,27 @@ impl Worker {
                     for newer in requests.try_iter() {
                         request = newer;
                     }
-                    let (version, mut filter) = request;
+                    let (version, mut filter, analysis, restoring) = request;
                     let result = match &data {
                         Err(error) => Err(error.clone()),
                         Ok(data) => {
-                            if version == 1 {
+                            if restoring && initial == 1 && active.is_none() {
                                 filter.account = data.default_player;
                             } else if let Some(key) = active.as_ref()
                                 && filter.account.is_none()
-                                && version == initial
+                                && restoring
                             {
                                 filter.account = data.players.iter().position(|p| p.key == *key);
                             }
-                            let (rows, error) = match order.matching(data, &filter) {
-                                Ok(rows) => (rows, None),
-                                Err(message) => (vec![], Some(message)),
-                            };
+                            let (rows, report, error) =
+                                match analysis.run(data, &filter, &mut order) {
+                                    Ok((rows, report)) => (rows, report, None),
+                                    Err(message) => (vec![], Report::default(), Some(message)),
+                                };
                             Ok(Results {
                                 data: Arc::clone(data),
                                 rows,
+                                report,
                                 error,
                                 account: filter.account,
                             })
@@ -83,6 +88,15 @@ impl Worker {
 
 pub struct Explorer {
     pub path: PathBuf,
+    pub custom: bool,
+    pub startup_retry: Option<bool>,
+    pub prefs: Preferences,
+    pub analysis: Analysis,
+    pub tools: crate::library_tools::LibraryTools,
+    pub media: crate::media::Media,
+    pub retries: crate::retry::Retries,
+    pub desk: crate::ui::Desk,
+    initial_player: Option<String>,
     pub filter: Filter,
     pub player_search: String,
     pub romanized: bool,
@@ -96,11 +110,46 @@ pub struct Explorer {
 }
 
 impl Explorer {
+    #[cfg(test)]
     pub fn new(path: PathBuf, ctx: &egui::Context) -> Self {
+        Self::start(path, ctx, Preferences::default(), true, false)
+    }
+
+    pub fn start(
+        path: PathBuf,
+        ctx: &egui::Context,
+        prefs: Preferences,
+        custom: bool,
+        retry: bool,
+    ) -> Self {
+        let mut tools = crate::library_tools::LibraryTools::default();
+        let media = crate::media::Media::default();
+        tools.set_service(media.service());
+        let retries = if !custom && let Some(home) = Preferences::home() {
+            crate::retry::Retries::load(home.join("retries.json"))
+        } else {
+            Default::default()
+        };
         let mut app = Self {
+            initial_player: prefs
+                .current
+                .as_ref()
+                .map(|s| s.account.clone().unwrap_or_default()),
+            analysis: Analysis::default(),
+            tools,
+            media,
+            retries,
+            custom,
+            startup_retry: (!custom && prefs.native).then_some(retry),
+            desk: Default::default(),
             player_search: String::new(),
-            filter: Filter::default(),
-            romanized: true,
+            filter: prefs
+                .current
+                .as_ref()
+                .map(|s| s.filter.clone())
+                .unwrap_or_default(),
+            romanized: prefs.romanized,
+            prefs,
             results: None,
             failure: None,
             pending: false,
@@ -110,17 +159,36 @@ impl Explorer {
             path,
             worker: None,
         };
+        if retry {
+            app.analysis.page = crate::analysis::Page::Retry;
+            app.filter.mode = Some(0);
+            app.initial_player = None;
+        }
         app.reload(ctx);
         app
     }
 
+    pub fn version_reset(&mut self) {
+        self.version = 0;
+        self.initial_player = None;
+    }
+
     pub fn reload(&mut self, ctx: &egui::Context) {
-        let active = self.results.as_ref().and_then(|r| {
-            self.filter
-                .account
-                .and_then(|i| r.data.players.get(i))
-                .map(|p| p.key.clone())
-        });
+        let active = self
+            .results
+            .as_ref()
+            .and_then(|r| {
+                self.filter
+                    .account
+                    .and_then(|i| r.data.players.get(i))
+                    .map(|p| p.key.clone())
+            })
+            .or_else(|| self.initial_player.take());
+        self.retries.reset();
+        self.analysis.opponent = None;
+        self.analysis.drill = None;
+        self.desk.reset_catalog(ctx);
+        self.media.clear_cards();
         self.worker = None;
         self.results = None;
         self.failure = None;
@@ -142,7 +210,12 @@ impl Explorer {
         if let Some(worker) = &self.worker {
             self.pending = worker
                 .input
-                .send((self.version, self.filter.clone()))
+                .send((
+                    self.version,
+                    self.filter.clone(),
+                    self.analysis.clone(),
+                    self.results.is_none(),
+                ))
                 .is_ok();
             if !self.pending {
                 self.failed();
@@ -190,5 +263,8 @@ impl Explorer {
 impl eframe::App for Explorer {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
+    }
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_preferences();
     }
 }

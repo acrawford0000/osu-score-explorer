@@ -2,6 +2,8 @@
 
 Find the plays you almost nailed. Browse your **osu!stable and osu!lazer** scores together across all four game modes, even offline.
 
+> **Native preview** · [Build and try the egui version](docs/egui.md). It opens your existing library read-only and can make a separate copy for imports. The download and screenshots below show the released Tauri app.
+
 **[Download for Windows (x64)](https://github.com/acrawford0000/osu-score-explorer/releases/latest)** · Installer or portable ZIP
 
 ## What should you play next?

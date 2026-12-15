@@ -23,7 +23,7 @@ fn pp(value: Option<f64>) -> String {
         .unwrap_or_else(|| "—".into())
 }
 
-fn clipped(painter: &egui::Painter, area: Rect, text: &str, size: f32, color: Color32) {
+pub(super) fn clipped(painter: &egui::Painter, area: Rect, text: &str, size: f32, color: Color32) {
     let mut job = egui::text::LayoutJob::simple_singleline(
         text.to_owned(),
         FontId::proportional(size),
@@ -53,7 +53,7 @@ fn heading(ui: &mut Ui) {
         Align2::LEFT_CENTER,
         "BEATMAP  /  PLAYER",
         FontId::proportional(11.0),
-        SUB,
+        palette(ui).sub,
     );
     for (x, name) in positions(rect).into_iter().zip(HEADER) {
         p.text(
@@ -61,7 +61,7 @@ fn heading(ui: &mut Ui) {
             Align2::RIGHT_CENTER,
             name.to_uppercase(),
             FontId::proportional(11.0),
-            SUB,
+            palette(ui).sub,
         );
     }
 }
@@ -91,28 +91,28 @@ fn row(ui: &mut Ui, data: &Catalog, play: &Play, romanized: bool, selected: bool
     });
     let p = ui.painter();
     let fill = if selected {
-        Color32::from_rgb(65, 54, 80)
+        ui.visuals().selection.bg_fill
     } else if response.hovered() || response.has_focus() {
-        LINE
+        palette(ui).line
     } else {
-        CARD
+        palette(ui).card
     };
     p.rect_filled(rect, 7, fill);
     if selected {
         p.rect_filled(
             Rect::from_min_size(rect.min + vec2(0.0, 6.0), vec2(3.0, ROW - 12.0)),
             3,
-            ROSE,
+            palette(ui).rose,
         );
     }
     let (mark, color) = if play.ss {
-        ("SS".into(), GOLD)
+        ("SS".into(), palette(ui).gold)
     } else if play.fc {
-        ("FC".into(), MINT)
+        ("FC".into(), palette(ui).mint)
     } else if play.misses > 0 {
-        (format!("{}×", play.misses), ROSE)
+        (format!("{}×", play.misses), palette(ui).rose)
     } else {
-        ("—".into(), SUB)
+        ("—".into(), palette(ui).sub)
     };
     let y = rect.center().y;
     let mark_rect = Rect::from_center_size(pos2(rect.left() + 28.0, y), vec2(38.0, 26.0));
@@ -133,7 +133,7 @@ fn row(ui: &mut Ui, data: &Catalog, play: &Play, romanized: bool, selected: bool
         Rect::from_min_max(pos2(left, y - 21.0), pos2(right, y + 2.0)),
         &name,
         15.0,
-        TEXT,
+        palette(ui).text,
     );
     let caption = format!("{}   ·   {}   ·   {date}", song.difficulty, play.player);
     clipped(
@@ -141,15 +141,15 @@ fn row(ui: &mut Ui, data: &Catalog, play: &Play, romanized: bool, selected: bool
         Rect::from_min_max(pos2(left, y + 1.0), pos2(right, y + 21.0)),
         &caption,
         12.0,
-        SUB,
+        palette(ui).sub,
     );
     let values = [
-        (&*play.mods, SUB),
-        (&stars, GOLD),
-        (&accuracy, TEXT),
-        (&combo, TEXT),
-        (&actual, MINT),
-        (&potential, ROSE),
+        (&*play.mods, palette(ui).sub),
+        (&stars, palette(ui).gold),
+        (&accuracy, palette(ui).text),
+        (&combo, palette(ui).text),
+        (&actual, palette(ui).mint),
+        (&potential, palette(ui).rose),
     ];
     for (column, (x, (value, color))) in xs.into_iter().zip(values).enumerate() {
         let width = if column == 0 {
@@ -184,12 +184,12 @@ fn row(ui: &mut Ui, data: &Catalog, play: &Play, romanized: bool, selected: bool
         .clicked()
 }
 
-fn details(ui: &mut Ui, data: &Catalog, p: &Play, romanized: bool) -> bool {
+fn details(ui: &mut Ui, data: &Catalog, p: &Play, romanized: bool, more: &mut bool) -> bool {
     let song = &data.songs[p.song];
     let (artist, title) = song.names(romanized);
     let mut close = false;
     Frame::NONE
-        .fill(SIDEBAR)
+        .fill(palette(ui).sidebar)
         .corner_radius(8)
         .inner_margin(14)
         .show(ui, |ui| {
@@ -202,6 +202,7 @@ fn details(ui: &mut Ui, data: &Catalog, p: &Play, romanized: bool) -> bool {
                 {
                     close = true;
                 }
+                *more = ui.button("Attempts, replay & more").clicked();
                 let name = format!("{artist} – {title}  [{}]", song.difficulty);
                 ui.add(Label::new(RichText::new(&name).strong().size(16.0)).truncate())
                     .on_hover_text(name);
@@ -221,7 +222,7 @@ fn details(ui: &mut Ui, data: &Catalog, p: &Play, romanized: bool) -> bool {
                         date,
                         song.mapper
                     ))
-                    .color(SUB),
+                    .color(palette(ui).sub),
                 )
                 .truncate(),
             );
@@ -250,10 +251,10 @@ fn details(ui: &mut Ui, data: &Catalog, p: &Play, romanized: bool) -> bool {
                 .truncate(),
             );
             ui.horizontal(|ui| {
-                ui.colored_label(MINT, format!("{} pp", pp(p.pp)));
-                ui.colored_label(ROSE, format!("{} pp if FC", pp(p.fc_pp)));
+                ui.colored_label(palette(ui).mint, format!("{} pp", pp(p.pp)));
+                ui.colored_label(palette(ui).rose, format!("{} pp if FC", pp(p.fc_pp)));
                 if let Some(gain) = p.gain() {
-                    ui.colored_label(SUB, format!("({gain:+.1} pp)"));
+                    ui.colored_label(palette(ui).sub, format!("({gain:+.1} pp)"));
                 }
                 ui.add(
                     Label::new(format!(
@@ -276,12 +277,48 @@ pub fn show(
     romanized: bool,
     selection: &mut Option<usize>,
     scroll_to: &mut Option<usize>,
+    desk: &mut Desk,
 ) {
     let rows = &results.rows;
     let data = &results.data;
-    if !ui.ctx().text_edit_focused() && !egui::Popup::is_any_open(ui.ctx()) {
+    if desk.detail.is_none() && !ui.ctx().text_edit_focused() && !egui::Popup::is_any_open(ui.ctx())
+    {
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             *selection = None;
+        }
+        let page = ((ui.available_height() - 165.) / (ROW + 5.))
+            .floor()
+            .max(1.) as usize;
+        let jump = ui.input(|input| {
+            let step = page * if input.modifiers.shift { 10 } else { 1 };
+            if ![Key::Home, Key::End, Key::PageUp, Key::PageDown]
+                .iter()
+                .any(|&k| input.key_pressed(k))
+            {
+                return None;
+            }
+            let current = selection.unwrap_or_else(|| {
+                desk.sharing
+                    .visible
+                    .first()
+                    .and_then(|row| rows.iter().position(|id| id == row))
+                    .unwrap_or(0)
+            });
+            if input.key_pressed(Key::Home) {
+                Some(0)
+            } else if input.key_pressed(Key::End) {
+                Some(rows.len() - 1)
+            } else if input.key_pressed(Key::PageUp) {
+                Some(current.saturating_sub(step))
+            } else if input.key_pressed(Key::PageDown) {
+                Some((current + step).min(rows.len() - 1))
+            } else {
+                None
+            }
+        });
+        if let Some(next) = jump {
+            *selection = Some(next);
+            *scroll_to = Some(next);
         }
         let down = ui.input(|i| i.key_pressed(Key::ArrowDown));
         let up = ui.input(|i| i.key_pressed(Key::ArrowUp));
@@ -309,9 +346,27 @@ pub fn show(
             scroll.vertical_scroll_offset(((ROW + 5.0) * target as f32 - height * 0.45).max(0.0));
     }
     scroll.show_rows(ui, ROW, rows.len(), |ui, visible| {
+        desk.sharing.visible.clear();
         for i in visible {
             let selected = *selection == Some(i);
-            if row(ui, data, &data.plays[rows[i]], romanized, selected) {
+            let index = rows[i];
+            if ui.cursor().top() + ROW > ui.clip_rect().top()
+                && ui.cursor().top() < ui.clip_rect().bottom()
+            {
+                desk.sharing.visible.push(index);
+            }
+            if row(
+                ui,
+                data,
+                &data.plays[index],
+                romanized,
+                selected || desk.sharing.marked.contains(&index),
+            ) {
+                if ui.input(|input| input.modifiers.command) {
+                    toggle(&mut desk.sharing.marked, index);
+                    desk.sharing.copied = 0;
+                    continue;
+                }
                 *selection = if selected { None } else { Some(i) };
                 if !selected {
                     *scroll_to = Some(i);
@@ -320,9 +375,13 @@ pub fn show(
             }
         }
     });
-    if let Some(&row) = selection.and_then(|i| rows.get(i))
-        && details(ui, data, &data.plays[row], romanized)
-    {
-        *selection = None;
+    if let Some(&row) = selection.and_then(|i| rows.get(i)) {
+        let mut more = false;
+        if details(ui, data, &data.plays[row], romanized, &mut more) {
+            *selection = None;
+        }
+        if more {
+            desk.open(row);
+        }
     }
 }

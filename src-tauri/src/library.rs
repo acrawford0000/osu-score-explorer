@@ -116,22 +116,26 @@ pub fn db_for_inspection(path: &Path) -> Result<Connection, String> {
     db(path)
 }
 pub fn load(path: &Path) -> Result<Library, String> {
-    project_library(&db(path)?)
+    project_library::<false>(&db(path)?)
 }
 
 /// Open an existing Score Explorer cache without creating or upgrading it.
 /// Read the scores, account links and calculator overlay from one WAL snapshot.
-pub fn load_read_only(path: &Path) -> Result<Library, String> {
+/// The native browser gets aliases once per account and queries artwork
+/// and replay records on demand. Never serialize this as a desktop Library.
+pub fn load_browser_read_only(path: &Path) -> Result<Library, String> {
     let mut c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| format!("Cannot open the saved library: {e}"))?;
     c.busy_timeout(std::time::Duration::from_secs(3))
         .map_err(|e| e.to_string())?;
     let snapshot = c.transaction().map_err(|e| e.to_string())?;
-    project_library(&snapshot)
+    project_library::<true>(&snapshot)
 }
 
-fn project_library(c: &Connection) -> Result<Library, String> {
-    let artwork_ids: HashSet<String> = {
+fn project_library<const BROWSER: bool>(c: &Connection) -> Result<Library, String> {
+    let artwork_ids: HashSet<String> = if BROWSER {
+        HashSet::new()
+    } else {
         let mut q = c
             .prepare("SELECT DISTINCT id FROM score_artwork")
             .map_err(|e| e.to_string())?;
@@ -170,6 +174,12 @@ fn project_library(c: &Connection) -> Result<Library, String> {
             score.max_combo = None;
             score.status = "Older calculation version; rescan to rebuild".into();
         }
+        if BROWSER {
+            // Replay operations retrieve the original record by score ID.
+            score.legacy_online_id = None;
+            score.replay_hash = None;
+            score.calculation_version = String::new();
+        }
         scores.push(score);
     }
     drop(artwork_ids);
@@ -185,7 +195,7 @@ fn project_library(c: &Connection) -> Result<Library, String> {
             true
         });
     }
-    crate::calculators::project(c, &mut scores)?;
+    crate::calculators::project_in_id_order::<BROWSER>(c, &mut scores)?;
     let stable_scores = scores.iter().filter(|s| s.source == "stable").count();
     let lazer_scores = scores.iter().filter(|s| s.source == "lazer").count();
     let native_lazer_scores = scores
@@ -206,7 +216,11 @@ fn project_library(c: &Connection) -> Result<Library, String> {
     let mut aliases: HashMap<u64, HashSet<String>> = HashMap::new();
     let mut merged = HashSet::with_capacity(links.len());
     for s in &mut scores {
-        s.sources = vec![s.source.clone()];
+        s.sources = vec![if BROWSER {
+            std::mem::take(&mut s.source)
+        } else {
+            s.source.clone()
+        }];
     }
     for (alias, canonical) in &links {
         // Importers link directly to a canonical play. Do not hide rows
@@ -227,7 +241,7 @@ fn project_library(c: &Connection) -> Result<Library, String> {
             names.insert(s.player.clone());
         }
         s.has_artwork |= a.has_artwork;
-        s.sources.push(std::mem::take(&mut a.source));
+        s.sources.extend(std::mem::take(&mut a.sources));
         s.sources.sort();
         s.sources.dedup();
         s.player_id = s.player_id.or(a.player_id);
@@ -256,12 +270,19 @@ fn project_library(c: &Connection) -> Result<Library, String> {
     }
     let merged_duplicates = merged.len();
     scores.retain(|s| !merged.contains(s.id.as_str()));
+    drop(merged);
+    drop(links);
     for s in &mut scores {
         s.player_aliases = s
             .player_id
             .and_then(|id| aliases.get(&id))
             .map(|a| a.iter().cloned().collect())
             .unwrap_or_default();
+        if BROWSER {
+            // resolve() includes the player's own name and returns all aliases
+            // on the account after resolving any ambiguous identities.
+            continue;
+        }
         s.player_aliases.push(s.player.clone());
         s.player_aliases.sort();
         s.player_aliases.dedup();
@@ -272,7 +293,11 @@ fn project_library(c: &Connection) -> Result<Library, String> {
             .ok()
             .flatten()
     };
-    let player_accounts = crate::players::resolve(c, &mut scores);
+    let player_accounts = if BROWSER {
+        crate::players::resolve_accounts(c, &mut scores, false)
+    } else {
+        crate::players::resolve(c, &mut scores)
+    };
     Ok(Library {
         player_accounts,
         game_sources: crate::sources::list(c)?,
@@ -996,6 +1021,18 @@ pub(crate) fn scan_into(
 }
 pub fn artwork(path: &Path, id: &str) -> Result<Option<String>, String> {
     let c = db(path)?;
+    Ok(artwork_bytes(&c, id)?
+        .map(|(mime, bytes)| format!("data:{mime};base64,{}", STANDARD.encode(bytes))))
+}
+
+/// Return the original compressed artwork without a base64 round trip.
+pub fn artwork_read_only(path: &Path, id: &str) -> Result<Option<Vec<u8>>, String> {
+    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    Ok(artwork_bytes(&c, id)?.map(|(_, bytes)| bytes))
+}
+
+fn artwork_bytes(c: &Connection, id: &str) -> Result<Option<(&'static str, Vec<u8>)>, String> {
     let mut q=c.prepare("SELECT artwork,NULL FROM scores WHERE (id=?1 OR id IN (SELECT alias_id FROM score_links WHERE canonical_id=?1)) AND artwork IS NOT NULL UNION SELECT path,NULL FROM score_artwork WHERE id=?1 OR id IN (SELECT alias_id FROM score_links WHERE canonical_id=?1) UNION SELECT json_extract(data,'$.background'),root FROM beatmap_files WHERE present=1 AND json_extract(data,'$.background') IS NOT NULL AND hash IN (SELECT lower(json_extract(data,'$.mapHash')) FROM scores WHERE id=?1 OR id IN (SELECT alias_id FROM score_links WHERE canonical_id=?1))").map_err(|e|e.to_string())?;
     let files = q
         .query_map([id], |r| {
@@ -1030,10 +1067,7 @@ pub fn artwork(path: &Path, id: &str) -> Result<Option<String>, String> {
         } else {
             continue;
         };
-        return Ok(Some(format!(
-            "data:{mime};base64,{}",
-            STANDARD.encode(bytes)
-        )));
+        return Ok(Some((mime, bytes)));
     }
     Ok(None)
 }

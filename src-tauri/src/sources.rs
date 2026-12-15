@@ -2,7 +2,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GameSource {
     pub kind: String,
@@ -53,11 +53,7 @@ pub fn list(c: &Connection) -> Result<Vec<GameSource>, String> {
 }
 // Only validate explicit edits. An offline drive must not prevent another source
 // from being rescanned or make its existing history disappear.
-#[cfg(any(feature = "desktop", test))]
-pub(crate) fn save_edits(
-    c: &Connection,
-    sources: Vec<GameSource>,
-) -> Result<Vec<GameSource>, String> {
+pub fn save_edits(c: &Connection, sources: Vec<GameSource>) -> Result<Vec<GameSource>, String> {
     let mut seen = std::collections::HashSet::new();
     for (index, source) in sources.iter().enumerate() {
         let folder = index + 1;

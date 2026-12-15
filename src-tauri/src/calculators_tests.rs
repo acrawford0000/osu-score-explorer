@@ -353,3 +353,43 @@ fn native_and_legacy_cache_fingerprints_stay_compatible() {
         );
     }
 }
+
+#[test]
+fn sorted_projection_streams_past_orphans_gaps_stale_and_custom_inputs() {
+    let c = Connection::open_in_memory().unwrap();
+    schema(&c).unwrap();
+    c.execute_batch(
+        "CREATE TABLE metadata(key TEXT PRIMARY KEY, data TEXT NOT NULL);
+        INSERT INTO metadata VALUES ('calculator','lazer'),('lazer-input:d','[1,2,3]');",
+    )
+    .unwrap();
+    let mut scores = ["a", "b", "d", "e", "g"].map(|id| {
+        let mut score = crate::replays::tests::score("lazer");
+        score.id = id.into();
+        score
+    });
+    for (id, key) in [
+        ("f", "orphan".into()),
+        ("b", input(&scores[1], None).unwrap()),
+        ("0", "orphan".into()),
+        ("d", input(&scores[2], Some("[1,2,3]")).unwrap()),
+        ("e", "stale".into()),
+    ] {
+        let data = serde_json::to_string(&Cached {
+            result: None,
+            status: format!("cached {id}"),
+        })
+        .unwrap();
+        c.execute(
+            "INSERT INTO calculator_results VALUES(?1,?2,?3,?4)",
+            params![id, ENGINE, key, data],
+        )
+        .unwrap();
+    }
+    project_in_id_order::<false>(&c, &mut scores).unwrap();
+    assert_eq!(scores[1].status, "cached b");
+    assert_eq!(scores[2].status, "cached d");
+    for i in [0, 3, 4] {
+        assert!(scores[i].status.contains("pending"));
+    }
+}

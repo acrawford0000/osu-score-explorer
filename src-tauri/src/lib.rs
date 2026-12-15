@@ -11,8 +11,7 @@ pub mod osu_api;
 pub mod player_profiles;
 pub mod players;
 pub mod recovery;
-#[cfg(feature = "desktop")]
-mod replay_actions;
+pub mod replay_actions;
 pub mod replays;
 pub mod scan;
 pub mod sources;

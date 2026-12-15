@@ -1,27 +1,43 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod analysis;
 mod catalog;
+mod library_tools;
+mod media;
+mod preferences;
 mod query;
+mod retry;
 mod session;
 mod ui;
 
 use eframe::egui;
 use std::path::PathBuf;
 
-fn library_path() -> PathBuf {
-    std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            directories::BaseDirs::new()
-                .map(|base| base.data_local_dir().to_path_buf())
-                .unwrap_or_default()
-                .join("dev.score-explorer.desktop/library.sqlite")
-        })
+use preferences::Preferences;
+
+fn launch_options() -> (PathBuf, Preferences, bool, bool, Option<String>) {
+    let retry = std::env::args_os().skip(1).any(|s| s == "--retry-list");
+    if let Some(path) = std::env::args_os().skip(1).find(|s| s != "--retry-list") {
+        return (path.into(), Preferences::default(), true, retry, None);
+    }
+    let (prefs, warning) =
+        match Preferences::home().map(|root| Preferences::open(&root.join("settings.json"))) {
+            Some(Ok(prefs)) => (prefs, None),
+            Some(Err(e)) => (Preferences::default(), Some(e)),
+            None => (
+                Preferences::default(),
+                Some("No user data directory is available.".into()),
+            ),
+        };
+    let path = library_tools::native_path()
+        .filter(|p| prefs.native && p.is_file())
+        .or_else(library_tools::installed_path)
+        .unwrap_or_default();
+    (path, prefs, false, retry, warning)
 }
 
 fn main() -> eframe::Result {
-    let path = library_path();
+    let (path, prefs, custom, retry, warning) = launch_options();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1320.0, 830.0])
@@ -36,8 +52,10 @@ fn main() -> eframe::Result {
         "Score Explorer  ·  Native preview",
         options,
         Box::new(move |cc| {
-            ui::style(&cc.egui_ctx);
-            Ok(Box::new(session::Explorer::new(path, &cc.egui_ctx)))
+            ui::apply_theme(&cc.egui_ctx, prefs.theme);
+            let mut app = session::Explorer::start(path, &cc.egui_ctx, prefs, custom, retry);
+            app.desk.message = warning;
+            Ok(Box::new(app))
         }),
     )
 }

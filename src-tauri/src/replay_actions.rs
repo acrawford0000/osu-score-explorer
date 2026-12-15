@@ -9,23 +9,27 @@ use std::{
     time::SystemTime,
 };
 
+#[cfg(any(test, feature = "desktop"))]
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "desktop")]
 use tauri::{AppHandle, Manager, State};
+#[cfg(feature = "desktop")]
 use tauri_plugin_dialog::DialogExt;
 
+#[cfg(any(test, feature = "desktop"))]
 const SETTINGS_KEY: &str = "replay_launchers_v1";
 const RECENT_EXPORTS: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum Client {
+pub enum Client {
     Stable,
     Lazer,
 }
 
 impl Client {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Stable => "osu!stable",
             Self::Lazer => "osu!lazer",
@@ -35,7 +39,7 @@ impl Client {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum Destination {
+pub enum Destination {
     #[default]
     Default,
     Stable,
@@ -52,23 +56,27 @@ impl Destination {
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub(crate) struct Launchers {
+pub struct Launchers {
     stable: Option<PathBuf>,
     lazer: Option<PathBuf>,
     preferred: Destination,
 }
 
 impl Launchers {
-    fn launcher(&self, client: Client) -> Option<&Path> {
+    pub fn preferred(&self) -> Destination {
+        self.preferred
+    }
+
+    pub fn launcher(&self, client: Client) -> Option<&Path> {
         match client {
             Client::Stable => self.stable.as_deref(),
             Client::Lazer => self.lazer.as_deref(),
         }
     }
 
-    fn set_launcher(&mut self, client: Client, path: Option<PathBuf>) {
+    pub fn set_launcher(&mut self, client: Client, path: Option<PathBuf>) {
         if path.is_none() && self.preferred.client() == Some(client) {
             self.preferred = Destination::Default;
         }
@@ -78,7 +86,7 @@ impl Launchers {
         }
     }
 
-    fn prefer(&mut self, destination: Destination) -> Result<(), String> {
+    pub fn prefer(&mut self, destination: Destination) -> Result<(), String> {
         if let Some(client) = destination.client()
             && self.launcher(client).is_none()
         {
@@ -89,6 +97,7 @@ impl Launchers {
     }
 }
 
+#[cfg(any(test, feature = "desktop"))]
 fn read_settings(db: &Connection) -> Result<Launchers, String> {
     let saved: Option<String> = db
         .query_row(
@@ -107,6 +116,7 @@ fn read_settings(db: &Connection) -> Result<Launchers, String> {
     )
 }
 
+#[cfg(any(test, feature = "desktop"))]
 fn edit_settings(
     db: &mut Connection,
     edit: impl FnOnce(&mut Launchers) -> Result<(), String>,
@@ -128,6 +138,7 @@ fn edit_settings(
     Ok(settings)
 }
 
+#[cfg(feature = "desktop")]
 fn settings_db(app: &AppHandle) -> Result<Connection, String> {
     let path = app
         .path()
@@ -164,13 +175,13 @@ impl ExportedFile {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct ReplayActions {
+pub struct ReplayActions {
     exports: Arc<Mutex<VecDeque<(PathBuf, ExportedFile)>>>,
 }
 
 impl ReplayActions {
     /// Register a replay only after the verified export was written successfully.
-    pub(crate) fn record_export(&self, path: &Path) {
+    pub fn record_export(&self, path: &Path) {
         let Ok(export) = ExportedFile::read(path) else {
             return;
         };
@@ -181,6 +192,42 @@ impl ReplayActions {
             }
             entries.push_back((path.to_path_buf(), export));
         }
+    }
+
+    /// Revalidate a file recorded after export and return a shell-compatible path.
+    pub fn exported_path(&self, path: &Path) -> Result<PathBuf, String> {
+        self.verified_export(path).map(shell_path)
+    }
+
+    /// Resolve an explicit game's launcher after revalidating the exported replay.
+    /// Returns false if the caller should use the system file association.
+    pub fn open_with(
+        &self,
+        settings: &Launchers,
+        destination: Destination,
+        path: &Path,
+    ) -> Result<bool, String> {
+        let Some(client) = destination.client() else {
+            return Ok(false);
+        };
+        launch_explicit(settings, client, &self.exported_path(path)?)?;
+        Ok(true)
+    }
+
+    /// Open a verified replay through the Windows file-type association.
+    #[cfg(windows)]
+    pub fn open_associated(&self, path: &Path) -> Result<(), String> {
+        native_shell::open_document(&self.exported_path(path)?)
+    }
+
+    /// Reveal a verified replay in Windows File Explorer.
+    #[cfg(windows)]
+    pub fn reveal_export(&self, path: &Path) -> Result<(), String> {
+        let replay = self.exported_path(path)?;
+        native_shell::reveal(&replay).or_else(|error| {
+            let parent = replay.parent().ok_or(error)?;
+            native_shell::open_document(parent)
+        })
     }
 
     fn verified_export(&self, path: &Path) -> Result<PathBuf, String> {
@@ -206,7 +253,7 @@ fn has_extension(path: &Path, extension: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
 }
 
-fn verified_launcher(path: &Path) -> Result<PathBuf, String> {
+pub fn verified_launcher(path: &Path) -> Result<PathBuf, String> {
     // Keep the absolute path chosen by the native dialog. Unix launcher symlinks
     // are common, and using their path preserves the app's invocation name.
     if !path.is_absolute() {
@@ -269,6 +316,96 @@ fn shell_path(path: PathBuf) -> PathBuf {
     path
 }
 
+#[cfg(windows)]
+mod native_shell {
+    use std::{os::windows::ffi::OsStrExt, path::Path, ptr};
+    use windows_sys::Win32::{
+        System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+        },
+        UI::{
+            Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems, ShellExecuteW},
+            WindowsAndMessaging::SW_SHOWNORMAL,
+        },
+    };
+
+    struct Apartment;
+    impl Apartment {
+        fn enter() -> Result<Self, String> {
+            // SAFETY: the reserved pointer is null. Each successful call owns
+            // one initialization of this thread and is balanced in Drop.
+            let result = unsafe {
+                CoInitializeEx(
+                    ptr::null(),
+                    (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+                )
+            };
+            if result < 0 {
+                return Err(format!(
+                    "Could not initialize the Windows shell ({result:#x})."
+                ));
+            }
+            Ok(Self)
+        }
+    }
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: this thread successfully initialized COM in enter().
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+
+    pub(super) fn open_document(path: &Path) -> Result<(), String> {
+        let _apartment = Apartment::enter()?;
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: the file path is NUL-terminated and kept alive for the call.
+        // The optional arguments are null so Windows uses the registered verb.
+        let result = unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                ptr::null(),
+                path.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result as isize <= 32 {
+            return Err(format!(
+                "Windows could not open the file ({})",
+                result as isize
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn reveal(path: &Path) -> Result<(), String> {
+        let _apartment = Apartment::enter()?;
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: the path is an absolute, NUL-terminated UTF-16 file path.
+        let item = unsafe { ILCreateFromPathW(path.as_ptr()) };
+        if item.is_null() {
+            return Err("Windows could not locate the exported replay.".into());
+        }
+        // SAFETY: the item is valid until the matching ILFree below. Passing
+        // zero children asks Windows to select the file named by the full PIDL.
+        let result = unsafe {
+            let result = SHOpenFolderAndSelectItems(item, 0, ptr::null(), 0);
+            ILFree(item);
+            result
+        };
+        if result < 0 {
+            return Err(format!(
+                "Windows could not show the exported replay ({result:#x})."
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "desktop")]
 fn launch_replay(
     settings: &Launchers,
     destination: Option<Destination>,
@@ -281,6 +418,10 @@ fn launch_replay(
             )
         });
     };
+    launch_explicit(settings, client, replay)
+}
+
+fn launch_explicit(settings: &Launchers, client: Client, replay: &Path) -> Result<(), String> {
     let launcher = settings.launcher(client).ok_or_else(|| {
         format!(
             "Choose an {} launcher in Library & settings first.",
@@ -329,6 +470,7 @@ fn launch_replay(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn reveal_replay(
     path: String,
@@ -345,6 +487,7 @@ pub(crate) async fn reveal_replay(
     .map_err(|err| format!("Could not show the replay in its folder: {err}"))?
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn open_replay(
     app: AppHandle,
@@ -361,6 +504,7 @@ pub(crate) async fn open_replay(
     .map_err(|err| format!("Could not open the replay: {err}"))?
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn get_replay_launchers(app: AppHandle) -> Result<Launchers, String> {
     tauri::async_runtime::spawn_blocking(move || read_settings(&settings_db(&app)?))
@@ -368,6 +512,7 @@ pub(crate) async fn get_replay_launchers(app: AppHandle) -> Result<Launchers, St
         .map_err(|err| format!("Could not load replay settings: {err}"))?
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn choose_replay_launcher(
     app: AppHandle,
@@ -398,6 +543,7 @@ pub(crate) async fn choose_replay_launcher(
     .map_err(|err| format!("Could not choose an osu! launcher: {err}"))?
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn clear_replay_launcher(
     app: AppHandle,
@@ -413,6 +559,7 @@ pub(crate) async fn clear_replay_launcher(
     .map_err(|err| format!("Could not clear the launcher: {err}"))?
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn set_replay_preference(
     app: AppHandle,
